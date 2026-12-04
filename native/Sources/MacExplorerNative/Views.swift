@@ -480,7 +480,9 @@ final class IconLoader {
   func request(_ entry: FileEntry, pixels: Int, completion: @escaping (NSImage) -> Void) -> () -> Void {
     // A retained file URL can keep its previous Launch Services binding cached.
     let application = NSWorkspace.shared.urlForApplication(toOpen: URL(fileURLWithPath: entry.url.path))?.path ?? ""
-    let key = "\(entry.url.path)|\(entry.modified?.timeIntervalSince1970 ?? 0)|\(pixels)|\(application)"
+    // Online-only cloud files get a type icon; their thumbnail appears once downloaded.
+    let cloud = entry.cloud.map { $0 == .local ? "" : "|" + $0.rawValue } ?? ""
+    let key = "\(entry.url.path)|\(entry.modified?.timeIntervalSince1970 ?? 0)|\(pixels)|\(application)\(cloud)"
     if let image = cache.object(forKey: key as NSString) { completion(image); return {} }
     let id = UUID()
     if pending[key] == nil { queue.append(key); pending[key] = []; sources[key] = (entry.url.path, pixels) }
@@ -510,6 +512,9 @@ final class IconLoader {
 final class FileIconView: NSImageView {
   private var cancel: (() -> Void)?
   private var vcsMark: String?
+  /// Icon views mark cloud items like Windows overlays; Details uses its Status column.
+  var showsCloudBadge = true
+  private var cloud: CloudItemState?
   private var entry: FileEntry?
   private var pixels = 64
 
@@ -526,15 +531,20 @@ final class FileIconView: NSImageView {
 
   func show(_ entry: FileEntry, pixels: Int = 64) {
     self.entry = entry; self.pixels = pixels
-    cancel?(); contentTintColor = nil; vcsMark = entry.vcsMark; needsDisplay = true
+    cancel?(); contentTintColor = nil; vcsMark = entry.vcsMark; cloud = showsCloudBadge ? entry.cloud : nil; needsDisplay = true
     if entry.isDirectory && !entry.isPackage { image = ExplorerIcons.folder(size: 128, url: entry.url); cancel = nil; return }
     image = ExplorerIcons.image("document", size: 64, color: ExplorerPalette.secondary)
     cancel = IconLoader.shared.request(entry, pixels: pixels) { [weak self] image in self?.image = image }
   }
   override func draw(_ dirtyRect: NSRect) {
     super.draw(dirtyRect)
-    guard let vcsMark else { return }
     let size = min(18, max(10, bounds.width * 0.3)), frame = NSRect(x: bounds.minX, y: isFlipped ? bounds.maxY - size : bounds.minY, width: size, height: size)
+    guard let vcsMark else {
+      guard let cloud, let glyph = CloudStatusGlyph.image(cloud, pointSize: size * 0.72) else { return }
+      ExplorerPalette.surface.setFill(); NSBezierPath(ovalIn: frame).fill()
+      glyph.draw(in: NSRect(x: frame.midX - glyph.size.width / 2, y: frame.midY - glyph.size.height / 2, width: glyph.size.width, height: glyph.size.height))
+      return
+    }
     let color: NSColor = vcsMark == "!" || vcsMark == "D" ? .systemRed : vcsMark == "✓" ? .systemGreen : .systemBlue
     color.setFill(); NSBezierPath(ovalIn: frame).fill()
     let font = NSFont.systemFont(ofSize: size * 0.68, weight: .bold), text = vcsMark as NSString
@@ -542,7 +552,7 @@ final class FileIconView: NSImageView {
     text.draw(at: NSPoint(x: frame.midX - dimensions.width / 2, y: frame.midY - dimensions.height / 2), withAttributes: [.font: font, .foregroundColor: NSColor.white])
   }
   func refresh() { if let entry { show(entry, pixels: pixels) } }
-  func clear() { cancel?(); cancel = nil; entry = nil; vcsMark = nil; image = nil }
+  func clear() { cancel?(); cancel = nil; entry = nil; vcsMark = nil; cloud = nil; image = nil }
   deinit { cancel?() }
 }
 
@@ -573,7 +583,7 @@ final class NameCell: NSTableCellView {
   }
   override init(frame: NSRect) {
     super.init(frame: frame); [icon, nameLabel, checkbox].forEach(addSubview)
-    icon.imageScaling = .scaleProportionallyUpOrDown; nameLabel.alignment = .left; textField = nameLabel
+    icon.imageScaling = .scaleProportionallyUpOrDown; icon.showsCloudBadge = false; nameLabel.alignment = .left; textField = nameLabel
   }
   required init?(coder: NSCoder) { fatalError() }
   override func layout() {
@@ -596,6 +606,34 @@ final class NameCell: NSTableCellView {
   override func prepareForReuse() { super.prepareForReuse(); icon.clear(); checkbox.changed = nil; nameLabel.delegate = nil; nameLabel.abortEditing(); nameLabel.cell?.usesSingleLineMode = false; nameLabel.isEditable = false; nameLabel.isSelectable = false; nameLabel.isBordered = false; nameLabel.drawsBackground = false }
 }
 final class TopStackView: NSStackView { override var isFlipped: Bool { true } }
+enum CloudStatusGlyph {
+  static func image(_ state: CloudItemState, pointSize: CGFloat) -> NSImage? {
+    let blue = NSColor(srgbRed: 0, green: 0.47, blue: 0.83, alpha: 1), name: String, color: NSColor
+    switch state {
+    case .onlineOnly: name = "cloud"; color = blue
+    case .local: name = "checkmark.circle"; color = NSColor(srgbRed: 0.06, green: 0.49, blue: 0.06, alpha: 1)
+    case .syncing: name = "arrow.triangle.2.circlepath"; color = blue
+    case .error: name = "xmark.circle.fill"; color = .systemRed
+    }
+    let configuration = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold).applying(.init(paletteColors: [color]))
+    return NSImage(systemSymbolName: name, accessibilityDescription: state.title)?.withSymbolConfiguration(configuration)
+  }
+}
+
+final class CloudStatusCell: NSTableCellView {
+  let glyph = NSImageView()
+  override var isFlipped: Bool { true }
+  override init(frame: NSRect) {
+    super.init(frame: frame); glyph.imageScaling = .scaleNone; glyph.unregisterDraggedTypes(); addSubview(glyph); imageView = glyph
+  }
+  required init?(coder: NSCoder) { fatalError() }
+  func configure(_ state: CloudItemState?) {
+    glyph.image = state.flatMap { CloudStatusGlyph.image($0, pointSize: 13) }
+    toolTip = state?.title; setAccessibilityLabel(state?.title)
+  }
+  override func layout() { super.layout(); glyph.frame = NSRect(x: MetadataCell.textInset, y: (bounds.height - 18) / 2, width: 18, height: 18) }
+}
+
 final class MetadataCell: NSTableCellView {
   static let textInset: CGFloat = 12
   let value = label("", color: ExplorerPalette.secondary)

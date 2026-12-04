@@ -456,6 +456,53 @@ enum VerifiedTransfer {
     }
   }
 
+  /// Same-volume move on a local filesystem without RENAME_EXCL (NTFS through macFUSE,
+  /// some exFAT drivers), for folders as well as files: an exclusive mkdir or create
+  /// reserves the new name, then rename(2) replaces that empty placeholder. rename can
+  /// replace only an empty folder or a file, and the placeholder is checked to be ours
+  /// and still empty first; a folder that gains content makes the rename fail instead.
+  /// Returns false when the filesystem cannot rename here, so the caller copies.
+  static func moveWithReservedName(_ sourceURL: URL, to destinationURL: URL, beforeRename: (() throws -> Void)? = nil) throws -> Bool {
+    let source = TransferTree(parent: try TransferAnchor(sourceURL.deletingLastPathComponent()), name: sourceURL.lastPathComponent)
+    let destination = TransferTree(parent: try TransferAnchor(destinationURL.deletingLastPathComponent()), name: destinationURL.lastPathComponent)
+    let original = try source.parent.entry(source.name)
+    var filesystem = statfs()
+    guard original.device == destination.parent.original.device, fstatfs(destination.parent.fd.raw, &filesystem) == 0,
+          filesystem.f_flags & UInt32(MNT_LOCAL) != 0 else { return false }
+    try source.parent.validate()
+    try destination.parent.validate()
+    let folder = original.type == S_IFDIR
+    if folder {
+      guard mkdirat(destination.parent.fd.raw, destination.name, 0o700) == 0 else { throw posix() }
+    } else {
+      let descriptor = openat(destination.parent.fd.raw, destination.name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+      guard descriptor >= 0 else { throw posix() }
+      Darwin.close(descriptor)
+    }
+    let placeholder = try destination.parent.entry(destination.name)
+    func ours() -> Bool {
+      guard let current = try? destination.parent.entry(destination.name) else { return false }
+      return current.sameObject(placeholder) && (folder || current.size == 0)
+    }
+    do {
+      try beforeRename?()
+      try source.parent.validate()
+      try destination.parent.validate()
+      guard try original.unchanged(source.parent.entry(source.name), ignoreChangeTime: true) else {
+        throw failure("源文件已更改，已停止操作。")
+      }
+      guard ours() else { throw posix(EEXIST) }
+      guard renameat(source.parent.fd.raw, source.name, destination.parent.fd.raw, destination.name) == 0 else { throw posix() }
+      return true
+    } catch {
+      // Remove only our own empty placeholder; rmdir also refuses a folder with content.
+      if ours() { unlinkat(destination.parent.fd.raw, destination.name, folder ? AT_REMOVEDIR : 0) }
+      let code = error as NSError
+      if code.domain == NSPOSIXErrorDomain && [EXDEV, ENOTSUP, ENOSYS].contains(Int32(code.code)) { return false }
+      throw error
+    }
+  }
+
   /// Test the actual primitive with an empty owned directory before copying any data.
   /// SMB can leave the volume-capability valid bit unset; unknown is not "supported".
   private static func canPublish(in stage: TransferAnchor, hooks: TransferHooks) throws -> Bool {
@@ -486,9 +533,10 @@ enum VerifiedTransfer {
         guard error.domain == NSPOSIXErrorDomain && [EXDEV, ENOTSUP, ENOSYS].contains(Int32(error.code)) else { throw error }
         if error.code != Int(EXDEV), source.parent.original.device == destination.parent.original.device {
           var filesystem = statfs()
-          if fstatfs(destination.parent.fd.raw, &filesystem) == 0,
-             withUnsafeBytes(of: &filesystem.f_fstypename, { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }) == "macfuse",
-             try moveRegularFileWithoutCopy(input, to: output) {
+          let macFUSE = fstatfs(destination.parent.fd.raw, &filesystem) == 0
+            && withUnsafeBytes(of: &filesystem.f_fstypename, { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }) == "macfuse"
+          let moved = try macFUSE && moveRegularFileWithoutCopy(input, to: output)
+          if try moved || moveWithReservedName(input, to: output) {
             return FileTransferItem(source: input, destination: output, outcome: .moved, method: .rename,
               contentVerified: false, datesVerified: false, recoveryLocations: [], message: nil)
           }

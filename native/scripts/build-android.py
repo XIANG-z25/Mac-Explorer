@@ -77,7 +77,8 @@ if schema[0]['directory'] is not True or schema[1]['directory'] is not False:
 for name, _, _ in packages:
     shutil.copy2(work / name / 'COPYING', resources / (name + '-LICENSE.txt'))
 (resources / 'ANDROID-SOURCE.txt').write_text(
-    'The bundled libmtp includes the macOS close-reset patch (libmtp-macos.patch).\n'
+    'The bundled libmtp includes libmtp-macos.patch: the macOS close-reset fix, faster folder listing\n'
+    'and LIBMTP_Get_Children_Batched for batched GetObjectPropList listings.\n'
     'Android USB support uses dynamically linked libmtp and libusb (LGPL-2.1-or-later).\n'
     'Rebuild with native/scripts/build-android.py; replaceable libraries are in Contents/Frameworks.\n'
     + '\n'.join(name + '\n' + url + '\nSHA-256 ' + sha for name, url, sha in packages) + '\n')

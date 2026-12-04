@@ -10,6 +10,15 @@ import QuickLookThumbnailing
 struct Request: Decodable { let id: Int; let path: String; let pixels: Int }
 struct Response: Encodable { let id: Int; let data: String?; let error: String? }
 
+// Online-only cloud files (OneDrive, iCloud Drive) must never download just to draw
+// an icon. The process refuses to materialize them; reads fail with EDEADLK, and
+// dataless files are recognized from lstat flags so they skip thumbnails entirely.
+_ = setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+func isDataless(_ path: String) -> Bool {
+    var info = stat()
+    return lstat(path, &info) == 0 && info.st_flags & UInt32(SF_DATALESS) != 0
+}
+
 func imageThumbnail(_ path: String, pixels: Int) -> NSImage? {
     let url = URL(fileURLWithPath: path)
     guard UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true,
@@ -29,7 +38,9 @@ func render(_ request: Request, officeThumbnail: NSImage? = nil) throws -> Strin
     }
     let isPDF = URL(fileURLWithPath: request.path).pathExtension.lowercased() == "pdf"
     let thumbnail: NSImage?
-    if isPDF {
+    if isDataless(request.path) {
+        thumbnail = nil
+    } else if isPDF {
         if let document = PDFDocument(url: URL(fileURLWithPath: request.path)), !document.isLocked,
             let page = document.page(at: 0) {
             thumbnail = page.thumbnail(of: NSSize(width: pixels, height: pixels), for: .cropBox)
@@ -173,7 +184,8 @@ DispatchQueue.global().async {
         guard let data = line.data(using: .utf8), let request = try? JSONDecoder().decode(Request.self, from: data) else { continue }
         DispatchQueue.main.async {
             let url = URL(fileURLWithPath: request.path)
-            guard officeExtensions.contains(url.pathExtension.lowercased()) else { respond(request); return }
+            // Quick Look renders in another process, which would download an online-only file.
+            guard officeExtensions.contains(url.pathExtension.lowercased()), !isDataless(request.path) else { respond(request); return }
             let pixels = min(512, max(32, request.pixels))
             let query = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: pixels, height: pixels), scale: 1, representationTypes: .thumbnail)
             var finished = false

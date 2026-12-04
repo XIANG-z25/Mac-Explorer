@@ -47,45 +47,18 @@ public enum DirectoryReader {
     )
     var entries: [FileEntry] = []
     entries.reserveCapacity(urls.count)
+    // Availability comes from lstat flags, which never download online-only files.
+    let cloud = CloudItems.isCloudPath(resolvedDirectory.path)
     var skippedCount = 0
 
     for url in urls {
       try Task.checkCancellation()
       do {
-        let values = try url.resourceValues(forKeys: resourceKeys)
-        guard let isLink = values.isSymbolicLink,
-          var isDirectory = values.isDirectory
-        else {
+        guard let entry = try makeEntry(url, displayParent: directory, cloud: cloud, manager: manager) else {
           skippedCount += 1
           continue
         }
-        var isPackage = values.isPackage ?? false
-        if isLink {
-          // Follow only to classify the target, never to enumerate its contents.
-          // Link metadata remains usable even when the target does not exist.
-          var targetIsDirectory: ObjCBool = false
-          isDirectory = manager.fileExists(atPath: url.path, isDirectory: &targetIsDirectory)
-            && targetIsDirectory.boolValue
-          isPackage = false
-          if isDirectory {
-            isPackage = (try? url.resolvingSymlinksInPath().resourceValues(
-              forKeys: [.isPackageKey]
-            ).isPackage) ?? false
-          }
-        }
-        entries.append(FileEntry(
-          url: directory.appendingPathComponent(url.lastPathComponent, isDirectory: isDirectory),
-          name: values.name ?? url.lastPathComponent,
-          isDirectory: isDirectory,
-          isSymbolicLink: isLink,
-          isPackage: isDirectory && isPackage,
-          size: isDirectory ? 0 : Int64(values.fileSize ?? 0),
-          modified: values.contentModificationDate,
-          isHidden: (values.isHidden ?? false) || url.lastPathComponent.hasPrefix("."),
-          created: values.creationDate,
-          resourceIdentifier: values.fileResourceIdentifier as? Data,
-          added: values.addedToDirectoryDate
-        ))
+        entries.append(entry)
       } catch {
         skippedCount += 1
       }
@@ -98,6 +71,50 @@ public enum DirectoryReader {
       skippedCount: skippedCount,
       elapsedMilliseconds: (ProcessInfo.processInfo.systemUptime - started) * 1_000
     )
+  }
+
+  /// One item, for results that do not come from listing its folder (Spotlight hits).
+  /// `displayParent` keeps the caller's path spelling, e.g. through a symlinked folder.
+  public static func entry(at url: URL, displayParent: URL? = nil) -> FileEntry? {
+    let parent = url.deletingLastPathComponent()
+    return try? makeEntry(url, displayParent: displayParent ?? parent,
+      cloud: CloudItems.isCloudPath(parent.resolvingSymlinksInPath().path), manager: FileManager())
+  }
+
+  private static func makeEntry(_ url: URL, displayParent: URL, cloud: Bool, manager: FileManager) throws -> FileEntry? {
+    let values = try url.resourceValues(forKeys: resourceKeys)
+    guard let isLink = values.isSymbolicLink,
+      var isDirectory = values.isDirectory
+    else { return nil }
+    var isPackage = values.isPackage ?? false
+    if isLink {
+      // Follow only to classify the target, never to enumerate its contents.
+      // Link metadata remains usable even when the target does not exist.
+      var targetIsDirectory: ObjCBool = false
+      isDirectory = manager.fileExists(atPath: url.path, isDirectory: &targetIsDirectory)
+        && targetIsDirectory.boolValue
+      isPackage = false
+      if isDirectory {
+        isPackage = (try? url.resolvingSymlinksInPath().resourceValues(
+          forKeys: [.isPackageKey]
+        ).isPackage) ?? false
+      }
+    }
+    var entry = FileEntry(
+      url: displayParent.appendingPathComponent(url.lastPathComponent, isDirectory: isDirectory),
+      name: values.name ?? url.lastPathComponent,
+      isDirectory: isDirectory,
+      isSymbolicLink: isLink,
+      isPackage: isDirectory && isPackage,
+      size: isDirectory ? 0 : Int64(values.fileSize ?? 0),
+      modified: values.contentModificationDate,
+      isHidden: (values.isHidden ?? false) || url.lastPathComponent.hasPrefix("."),
+      created: values.creationDate,
+      resourceIdentifier: values.fileResourceIdentifier as? Data,
+      added: values.addedToDirectoryDate
+    )
+    if cloud { entry.cloud = CloudItems.quickState(url.path) }
+    return entry
   }
 
   private enum ReadError: LocalizedError {

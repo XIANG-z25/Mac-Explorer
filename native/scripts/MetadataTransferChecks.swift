@@ -99,6 +99,55 @@ struct MetadataTransferChecks {
       try check(!exists(file) && (try FileActions.identity(destination)) == identity, "The no-copy move removes the old name and preserves file identity")
     }
     do {
+      // A local filesystem without RENAME_EXCL (NTFS through macFUSE): folders and files
+      // still move by rename instead of being copied.
+      let (file, target, _) = try fixture("reserved-name")
+      let source = file.deletingLastPathComponent()
+      let folder = source.appendingPathComponent("大 文件夹")
+      try fm.createDirectory(at: folder.appendingPathComponent("nested"), withIntermediateDirectories: true)
+      try Data("inside".utf8).write(to: folder.appendingPathComponent("nested/inside.txt"))
+      let folderIdentity = try FileActions.identity(folder), fileIdentity = try FileActions.identity(file)
+      var hooks = TransferHooks()
+      hooks.exclusiveRename = { _, _ in throw VerifiedTransfer.posix(ENOSYS) }
+      let result = FileActions.transfer([folder, file], to: target, move: true, hooks: hooks)
+      try check(result.errors.isEmpty && result.transfers.count == 2 && result.transfers.allSatisfy { $0.method == .rename && $0.outcome == .moved },
+        "Same-volume moves without exclusive rename do not copy")
+      let movedFolder = target.appendingPathComponent(folder.lastPathComponent), movedFile = target.appendingPathComponent(file.lastPathComponent)
+      try check(!exists(folder) && !exists(file) && (try FileActions.identity(movedFolder)) == folderIdentity
+        && (try FileActions.identity(movedFile)) == fileIdentity
+        && (try Data(contentsOf: movedFolder.appendingPathComponent("nested/inside.txt"))) == Data("inside".utf8),
+        "The moved folder and file keep their identity and contents")
+
+      // An existing destination is never replaced, even an empty folder rename(2) could replace.
+      let back = source.appendingPathComponent(folder.lastPathComponent)
+      try fm.createDirectory(at: back, withIntermediateDirectories: false)
+      do { _ = try VerifiedTransfer.moveWithReservedName(movedFolder, to: back); throw MetadataCheckFailure("Expected an existing folder to block the move") }
+      catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(EEXIST) {}
+      try check(exists(movedFolder) && (try fm.contentsOfDirectory(atPath: back.path)).isEmpty, "An existing empty folder is not replaced")
+      try fm.removeItem(at: back)
+
+      // A name taken after the reservation fails the move and loses nothing.
+      do {
+        _ = try VerifiedTransfer.moveWithReservedName(movedFolder, to: back) {
+          try Data("intruder".utf8).write(to: back.appendingPathComponent("other.txt"))
+        }
+        throw MetadataCheckFailure("Expected a filled placeholder to block the move")
+      } catch is MetadataCheckFailure { throw MetadataCheckFailure("Expected a filled placeholder to block the move") } catch {}
+      try check(exists(movedFolder.appendingPathComponent("nested/inside.txt"))
+        && (try Data(contentsOf: back.appendingPathComponent("other.txt"))) == Data("intruder".utf8),
+        "Content placed in the reserved folder is kept and the source stays")
+      let fileBack = source.appendingPathComponent(file.lastPathComponent)
+      do {
+        _ = try VerifiedTransfer.moveWithReservedName(movedFile, to: fileBack) { try Data("theirs".utf8).write(to: fileBack) }
+        throw MetadataCheckFailure("Expected a written placeholder to block the move")
+      } catch is MetadataCheckFailure { throw MetadataCheckFailure("Expected a written placeholder to block the move") } catch {}
+      try check((try Data(contentsOf: fileBack)) == Data("theirs".utf8) && (try Data(contentsOf: movedFile)) == Data("OK".utf8),
+        "Data written to the reserved file name is kept and the source stays")
+      try fm.removeItem(at: fileBack)
+      try check(try VerifiedTransfer.moveWithReservedName(movedFile, to: fileBack) && !exists(movedFile)
+        && (try FileActions.identity(fileBack)) == fileIdentity, "A file moves back by rename once the name is free")
+    }
+    do {
       let(file,target,dest)=try fixture("move"), before=try dates(file)
       var hooks=TransferHooks();hooks.checkpoint={stage,current,_ in
         if stage == .beforeRemove { try check(current==file && exists(file),"source keeps its original name until deletion") }

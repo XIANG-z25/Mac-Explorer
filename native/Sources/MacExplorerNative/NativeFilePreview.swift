@@ -12,7 +12,11 @@ struct NativeFilePreview: Sendable {
   }
   static func read(_ entry: FileEntry) throws -> NativeFilePreview {
     try Task.checkCancellation()
-    guard supports(entry) else { return NativeFilePreview() }
+    guard supports(entry), !CloudItems.isDataless(entry.url.path) else { return NativeFilePreview() }
+    // Selecting an online-only cloud file must not download it; such reads fail instead.
+    return try CloudItems.withoutDownloading { try readContents(entry) }
+  }
+  private static func readContents(_ entry: FileEntry) throws -> NativeFilePreview {
     // Nonblocking open and descriptor validation also exclude FIFOs reached through symlinks.
     let descriptor = open(entry.url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
     guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }

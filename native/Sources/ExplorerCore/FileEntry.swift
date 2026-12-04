@@ -12,6 +12,8 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
   public let resourceIdentifier: Data?
   public let added: Date?
   public var vcsMark: String? = nil
+  /// Set only for items inside cloud storage; see `CloudItems`.
+  public var cloud: CloudItemState? = nil
   public let isHidden: Bool
 
   public var id: String { url.path }
