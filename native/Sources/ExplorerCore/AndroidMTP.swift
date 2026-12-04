@@ -37,6 +37,7 @@ public struct AndroidMTP: Sendable {
       let response = try? JSONSerialization.jsonObject(with: error.result.output) as? [String: String]
       let code = response?["error"] ?? ""
       if code == "destinationUnavailable" { throw Self.failure(NL("目标文件已存在或无法写入。")) }
+      if code == "invalidTree" || code == "tooManyItems" { throw Self.failure(NL("手机文件夹层级或清单无效。")) }
       throw Self.failure(NL("无法读取手机。请解锁手机，选择 USB 文件传输，并关闭其他手机传输软件后重试。"))
     } catch {
       let failure = error as NSError
@@ -69,21 +70,12 @@ public struct AndroidMTP: Sendable {
     let manager = FileManager.default
     let stage = try FileActions.create(in: destination, name: ".mac-explorer-android-" + UUID().uuidString, directory: true).destination
     defer { try? manager.removeItem(at: stage) }
-    var visited = Set<UInt32>()
-    func read(_ current: AndroidItem, into parent: URL, depth: Int) throws {
-      try Task.checkCancellation()
-      guard depth < 128, visited.count < 100000, visited.insert(current.id).inserted,
-            Self.validName(current.name) else { throw Self.failure(NL("手机文件夹层级或清单无效。")) }
-      progress(current.name)
-      if current.directory {
-        let folder = try FileActions.create(in: parent, name: current.name, directory: true).destination
-        for child in try list(device, storage: storage, parent: current.id) { try read(child, into: folder, depth: depth + 1) }
-      } else {
-        let _: [String: UInt64] = try request(["get", device.id, String(storage),
-          String(current.id), parent.appendingPathComponent(current.name).path], timeout: 3600)
-      }
-    }
-    try read(item, into: stage, depth: 0)
+    progress(item.name)
+    // One helper process and USB session reads the whole file or folder tree into the
+    // private stage; it validates names, depth and item count and never overwrites.
+    // Cancellation terminates the helper and the stage is removed above.
+    let _: [String: UInt64] = try request(["save", device.id, String(storage), String(item.id),
+      item.directory ? "1" : "0", item.name, stage.path], timeout: 86_400)
     try Task.checkCancellation()
     let result = FileActions.transfer([stage.appendingPathComponent(item.name)], to: destination, move: true)
     guard result.errors.isEmpty, let saved = result.succeeded.first else {

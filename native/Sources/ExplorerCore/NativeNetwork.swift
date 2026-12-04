@@ -81,8 +81,11 @@ public enum NativeVolumes {
   private static func isMountyPath(_ path: String) -> Bool {
     (path as NSString).deletingLastPathComponent == mountyDirectory
   }
+  /// External disks the sidebar lists: ordinary /Volumes mounts, and the disks
+  /// Mounty remounts read-write under ~/.mounty after first mounting them in /Volumes.
+  public static func isSidebarVolume(_ path: String) -> Bool { path.hasPrefix("/Volumes/") || isMountyPath(path) }
   public static func sidebarMounts() -> [String: UInt32] {
-    mountFlags().filter { $0.key.hasPrefix("/Volumes/") || isMountyPath($0.key) }
+    mountFlags().filter { isSidebarVolume($0.key) }
   }
 
   public static func visibleURLs() -> [URL]? {

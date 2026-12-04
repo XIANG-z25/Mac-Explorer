@@ -11,21 +11,35 @@ enum AndroidMTPChecks {
     let helper = root.appendingPathComponent("fixture-helper")
     let script = """
     #!/usr/bin/python3
-    import sys,json
+    import sys,json,os
     args=sys.argv[1:]
+    with open(sys.argv[0]+'.calls','a') as log: log.write(args[0]+'\\n')
+    def item(i,n,d=False): return dict(id=i,name=n,directory=d,size=0 if d else 7)
+    tree={4294967295:[item(2,'中文 文件.txt'),item(1,'Folder',True)],1:[item(3,'data.bin'),item(6,'Sub',True)],
+      6:[item(7,'deep.txt')],8:[item(3,'ok.bin'),item(5,'broken.bin')],99:[item(4,'../escape')],98:[item(3,'a'),item(3,'b')]}
+    def children(parent): return tree.get(parent,[item(5,'broken.bin')])
+    def valid(n): return n not in ('','.','..') and '/' not in n and len(n.encode())<=255
     if args[0]=='devices': print(json.dumps([dict(id='test-phone',name='Android')]))
     elif args[0]=='storages': print(json.dumps([dict(id=7,name='Internal')]))
-    elif args[0]=='list':
-      if args[3]=='4294967295':
-        print(json.dumps([dict(id=2,name='中文 文件.txt',directory=False,size=7),dict(id=1,name='Folder',directory=True,size=0)]))
-      elif args[3]=='1': print(json.dumps([dict(id=3,name='data.bin',directory=False,size=7)]))
-      elif args[3]=='99': print(json.dumps([dict(id=4,name='../escape',directory=False,size=7)]))
-      elif args[3]=='98': print(json.dumps([dict(id=3,name='a',directory=False,size=7),dict(id=3,name='b',directory=False,size=7)]))
-      else: print(json.dumps([dict(id=5,name='broken.bin',directory=False,size=7)]))
-    elif args[0]=='get':
-      with open(args[4],'xb') as f: f.write(b'fixture')
-      if args[3]=='5': print(json.dumps(dict(error='readUnavailable')));sys.exit(1)
-      print(json.dumps(dict(bytes=7)))
+    elif args[0]=='list': print(json.dumps(children(int(args[3]))))
+    elif args[0]=='save':
+      # Mirrors AndroidReader save: one session, exclusive creation, no overwrite.
+      seen=set()
+      def save(obj,directory,name,parent,depth):
+        if depth>=128 or not valid(name) or obj in seen: raise RuntimeError('invalidTree')
+        seen.add(obj); path=os.path.join(parent,name)
+        if not directory:
+          try: f=open(path,'xb')
+          except OSError: raise RuntimeError('destinationUnavailable')
+          with f: f.write(b'fixture')
+          if obj==5: os.unlink(path); raise RuntimeError('readUnavailable')
+          return
+        try: os.mkdir(path)
+        except OSError: raise RuntimeError('destinationUnavailable')
+        for child in children(obj): save(child['id'],child['directory'],child['name'],path,depth+1)
+      try: save(int(args[3]),args[4]=='1',args[5],args[6],0)
+      except RuntimeError as error: print(json.dumps(dict(error=str(error)))); sys.exit(1)
+      print(json.dumps(dict(bytes=7,files=1)))
     else: sys.exit(1)
     """
     try script.write(to: helper, atomically: true, encoding: .utf8)
@@ -44,8 +58,22 @@ enum AndroidMTPChecks {
     try fm.createDirectory(at: out, withIntermediateDirectories: false)
     let file = try client.save(items[1], device: phone, storage: 7, to: out)
     try check(try Data(contentsOf: file) == Data("fixture".utf8), "File import preserves bytes")
+    let calls = URL(fileURLWithPath: helper.path + ".calls")
+    func launches() -> [String] { ((try? String(contentsOf: calls, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) }
+    let before = launches().count
     let folder = try client.save(items[0], device: phone, storage: 7, to: out)
-    try check(try Data(contentsOf: folder.appendingPathComponent("data.bin")) == Data("fixture".utf8), "Recursive directory import")
+    try check(try Data(contentsOf: folder.appendingPathComponent("data.bin")) == Data("fixture".utf8)
+      && (try Data(contentsOf: folder.appendingPathComponent("Sub/deep.txt"))) == Data("fixture".utf8), "Recursive directory import")
+    try check(Array(launches().dropFirst(before)) == ["save"], "A nested folder is saved with one helper launch")
+    for (id, name) in [(UInt32(8), "Partly broken"), (98, "Duplicates")] {
+      do {
+        _ = try client.save(AndroidItem(id: id, name: name, directory: true, size: 0), device: phone, storage: 7, to: out)
+        throw NSError(domain: "UnexpectedSuccess", code: 1)
+      } catch {
+        try check((error as NSError).domain != "UnexpectedSuccess" && !fm.fileExists(atPath: out.appendingPathComponent(name).path),
+          "A folder with a failed or duplicate item is not published: " + name)
+      }
+    }
     do {
       _ = try client.save(items[1], device: phone, storage: 7, to: out)
       throw NSError(domain: "UnexpectedSuccess", code: 1)

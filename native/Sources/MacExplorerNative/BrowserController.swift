@@ -320,6 +320,9 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     for event in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
       mountObservers.append(workspace.addObserver(forName: event, object: nil, queue: .main) { [weak self] _ in
         self?.refreshMountedDrives(force: true)
+        // Mounty unmounts the /Volumes copy and remounts under ~/.mounty without a
+        // workspace notification; a cheap follow-up mount-table check catches it early.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.refreshMountedDrives() }
       })
     }
     paletteObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.view.needsLayout = true }
@@ -2820,7 +2823,7 @@ private struct SidebarVolume: Equatable, Sendable {
   let name: String
   let canEject: Bool
   static func current() -> [SidebarVolume] {
-    ((try? NativeVolumes.list()) ?? []).filter { $0.path.hasPrefix("/Volumes/") }.map {
+    ((try? NativeVolumes.list()) ?? []).filter { NativeVolumes.isSidebarVolume($0.path) }.map {
       SidebarVolume(url: $0.url, resolved: $0.url.resolvingSymlinksInPath().standardizedFileURL, name: $0.name, canEject: $0.canEject)
     }
   }

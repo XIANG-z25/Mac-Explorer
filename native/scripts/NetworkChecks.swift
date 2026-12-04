@@ -57,6 +57,14 @@ struct NetworkChecks {
     try check(modeled.first { $0.path == "/Volumes/Denied" }?.kind == .network && modeled.first { $0.path == "/Volumes/Denied" }?.capacityState == .unavailable, "Per-volume permission error keeps the known network mount visible")
     try check(modeled.first { $0.path == "/Volumes/Missing" }?.kind == .unknown && modeled.first { $0.path == "/Volumes/Missing" }?.capacityState == .unavailable, "Disconnected mount remains an unavailable entry for this snapshot")
     try check(modeled.first?.canEject == false, "Root remains protected even when resource flags claim ejectable")
+    let home = FileManager.default.homeDirectoryForCurrentUser, mounty = home.appendingPathComponent(".mounty/Fixture Disk", isDirectory: true)
+    try check(NativeVolumes.isSidebarVolume(mounty.path) && NativeVolumes.isSidebarVolume("/Volumes/USB")
+      && !NativeVolumes.isSidebarVolume(home.appendingPathComponent(".mounty").path) && !NativeVolumes.isSidebarVolume(mounty.appendingPathComponent("Folder").path)
+      && !NativeVolumes.isSidebarVolume(home.path) && !NativeVolumes.isSidebarVolume("/"), "Sidebar volumes are /Volumes and Mounty mount points, not their folders")
+    let remounted = try NativeVolumes.list(using: NativeVolumeReader(mountedURLs: { [root.url, mounty] }, mountKinds: { ["/": .local, mounty.path: .local] }, attributes: { url in
+      NativeVolumeAttributes(name: url.lastPathComponent, total: 10, free: 5, local: true, ejectable: false)
+    }))
+    try check(remounted.contains { $0.path == mounty.path && $0.name == "Fixture Disk" && $0.canEject }, "A disk Mounty remounts read-write stays listed and ejectable")
     try rejected("volume enumeration failure") { _ = try NativeVolumes.list(using: NativeVolumeReader(mountedURLs: { nil }, mountKinds: { [:] }, attributes: { _ in fatalError("No attributes after list failure") })) }
     try check(try NativeVolumes.list(using: NativeVolumeReader(mountedURLs: { [] }, mountKinds: { [:] }, attributes: { _ in fatalError("No empty attributes") })).isEmpty, "An empty snapshot is distinct from enumeration failure")
     let snapshot = try NativeVolumes.list()

@@ -30,6 +30,55 @@ static NSDictionary *itemJSON(LIBMTP_file_t *file) {
 static void freeFiles(LIBMTP_file_t *file) {
   while (file) { LIBMTP_file_t *next = file->next; LIBMTP_destroy_file_t(file); file = next; }
 }
+// Device names must stay a single local path component.
+static BOOL validName(const char *name) {
+  if (!name) return NO;
+  size_t length = strlen(name);
+  return length > 0 && length <= 255 && strcmp(name, ".") != 0 && strcmp(name, "..") != 0 && !strchr(name, '/');
+}
+// Exclusive creation relative to an already-opened parent: never overwrites, never follows links.
+static uint64_t saveFile(LIBMTP_mtpdevice_t *device, uint32_t object, uint64_t expected, int parent, const char *name) {
+  int fd = openat(parent, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+  if (fd < 0) @throw @"destinationUnavailable";
+  int copied = LIBMTP_Get_File_To_File_Descriptor(device, object, fd, NULL, NULL);
+  struct stat info;
+  BOOL complete = copied == 0 && fstat(fd, &info) == 0 && (uint64_t)info.st_size == expected && fsync(fd) == 0;
+  close(fd);
+  if (!complete) { unlinkat(parent, name, 0); @throw @"readUnavailable"; }
+  return expected;
+}
+// One USB session for a whole selection: each file and subfolder would otherwise
+// pay a process launch, device detection and session open/close.
+static uint64_t saveTree(LIBMTP_mtpdevice_t *device, uint32_t storage, NSMutableSet<NSNumber *> *visited,
+    uint32_t object, BOOL directory, uint64_t size, int parent, const char *name, int depth, uint64_t *files) {
+  if (depth >= 128 || !validName(name)) @throw @"invalidTree";
+  if ([visited containsObject:@(object)]) @throw @"invalidTree";
+  [visited addObject:@(object)];
+  if (visited.count > 100000) @throw @"tooManyItems";
+  if (!directory) { uint64_t bytes = saveFile(device, object, size, parent, name); *files += 1; return bytes; }
+  if (mkdirat(parent, name, 0777) != 0) @throw @"destinationUnavailable";
+  int folder = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (folder < 0) @throw @"destinationUnavailable";
+  uint64_t bytes = 0;
+  LIBMTP_file_t *children = NULL;
+  @try {
+    LIBMTP_Clear_Errorstack(device);
+    children = LIBMTP_Get_Files_And_Folders(device, storage, object);
+    if (LIBMTP_Get_Errorstack(device)) @throw @"readUnavailable";
+    for (LIBMTP_file_t *child = children; child; child = child->next) {
+      // Same storage check the single-file path applies to file metadata.
+      if (child->filetype != LIBMTP_FILETYPE_FOLDER && child->storage_id != storage) @throw @"readUnavailable";
+      // Same name mapping as listings (missing or non-UTF-8 names become "MTP").
+      NS_VALID_UNTIL_END_OF_SCOPE NSString *childName = text(child->filename);
+      bytes += saveTree(device, storage, visited, child->item_id, child->filetype == LIBMTP_FILETYPE_FOLDER,
+        child->filesize, folder, childName.UTF8String, depth + 1, files);
+    }
+  } @finally {
+    freeFiles(children);
+    close(folder);
+  }
+  return bytes;
+}
 int main(int argc, const char **argv) {
   @autoreleasepool {
     int jsonOutput = dup(STDOUT_FILENO);
@@ -51,7 +100,7 @@ int main(int argc, const char **argv) {
       if (argc < 2) @throw @"invalidRequest";
       NSString *operation = text(argv[1]);
       if (![operation isEqual:@"devices"] && ![operation isEqual:@"storages"] &&
-          ![operation isEqual:@"list"] && ![operation isEqual:@"get"]) @throw @"invalidRequest";
+          ![operation isEqual:@"list"] && ![operation isEqual:@"get"] && ![operation isEqual:@"save"]) @throw @"invalidRequest";
       LIBMTP_Init();
       LIBMTP_error_number_t detected = LIBMTP_Detect_Raw_Devices(&raw, &count);
       if (detected != LIBMTP_ERROR_NONE && detected != LIBMTP_ERROR_NO_DEVICE_ATTACHED) @throw @"usbUnavailable";
@@ -91,6 +140,27 @@ int main(int argc, const char **argv) {
             [items addObject:itemJSON(file)];
           }
           freeFiles(files); response = items;
+        } else if ([operation isEqual:@"save"]) {
+          // save <device> <storage> <object> <0|1 directory> <name> <existing destination folder>
+          if (argc != 8 || (strcmp(argv[5], "0") != 0 && strcmp(argv[5], "1") != 0)) @throw @"invalidRequest";
+          uint32_t storage = number(argv[3]), object = number(argv[4]);
+          BOOL directory = argv[5][0] == '1';
+          uint64_t size = 0;
+          if (!directory) {
+            LIBMTP_file_t *file = LIBMTP_Get_Filemetadata(device, object);
+            if (!file) @throw @"readUnavailable";
+            BOOL valid = file->storage_id == storage && file->filetype != LIBMTP_FILETYPE_FOLDER;
+            size = file->filesize;
+            LIBMTP_destroy_file_t(file);
+            if (!valid) @throw @"readUnavailable";
+          }
+          int destination = open(argv[7], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+          if (destination < 0) @throw @"destinationUnavailable";
+          uint64_t files = 0, bytes = 0;
+          @try {
+            bytes = saveTree(device, storage, [NSMutableSet set], object, directory, size, destination, argv[6], 0, &files);
+          } @finally { close(destination); }
+          response = @{@"bytes":@(bytes), @"files":@(files)};
         } else {
           if (argc != 6) @throw @"invalidRequest";
           uint32_t storage = number(argv[3]), object = number(argv[4]);
