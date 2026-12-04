@@ -73,7 +73,10 @@ final class NativeTransferWindow: NSObject, NSWindowDelegate {
   }
 
   private func showNextAlert() {
-    guard showingAlert == nil, window.attachedSheet == nil, !waiting.isEmpty else { return }
+    guard showingAlert == nil, window.attachedSheet == nil else { return }
+    // Skip rows whose decision was already resolved so later alerts are not stranded.
+    while let next = waiting.first, next.pendingAlert == nil { waiting.removeFirst() }
+    guard !waiting.isEmpty else { return }
     let row = waiting.removeFirst()
     guard let (alert, _) = row.pendingAlert else { return }
     showingAlert = row

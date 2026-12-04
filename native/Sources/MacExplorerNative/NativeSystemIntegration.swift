@@ -18,7 +18,7 @@ final class NativeSystemIntegration {
     desktop = NativeDesktop(defaults: defaults, directory: home.appendingPathComponent("Desktop"), openFolder: onOpenDesktopFolder)
     let fixtureRoot = ProcessInfo.processInfo.environment["MAC_EXPLORER_NATIVE_SYSTEM_FIXTURE"].map { URL(fileURLWithPath: $0) }
     let folder = fixtureRoot ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Mac Explorer Native")
-    fileViewer = NativeFileViewer(backupURL: folder.appendingPathComponent("native-file-viewer-backup.plist"), fixture: fixtureRoot?.appendingPathComponent("native-file-viewer-system.plist"), appExists: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil })
+    fileViewer = NativeFileViewer(backupURL: folder.appendingPathComponent("native-file-viewer-backup.plist"), fixture: fixtureRoot?.appendingPathComponent("native-file-viewer-system.plist"), appID: Bundle.main.bundleIdentifier ?? "local.macexplorer.native-prototype", appExists: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil })
     desktop.integration = self
     var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
     let result = InstallEventHandler(GetApplicationEventTarget(), { _, _, context -> OSStatus in

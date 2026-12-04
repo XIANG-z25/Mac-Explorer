@@ -1,8 +1,8 @@
-> **Mac Explorer Daily · 个人维护分支（1.12.0）**
+> **Mac Explorer Daily · 个人维护分支（1.13.0）**
 >
-> 基于 [qixiaoyu27/Mac-Explorer 1.10.1](https://github.com/qixiaoyu27/Mac-Explorer/tree/v1.10.1)，保留个人版功能、独立应用标识和设置。由 [XIANG-z25](https://github.com/XIANG-z25) 维护；感谢上游作者及贡献者。
+> 基于 [qixiaoyu27/Mac-Explorer 1.11.0](https://github.com/qixiaoyu27/Mac-Explorer/tree/v1.11.0)，保留个人版功能、独立应用标识和设置。由 [XIANG-z25](https://github.com/XIANG-z25) 维护；感谢上游作者及贡献者。
 >
-> [下载个人版 DMG / ZIP](https://github.com/XIANG-z25/Mac-Explorer/releases/latest) · [本次更新](docs/daily-1.12.0.md) · 源码分支：`zx/daily-native`。下方界面介绍来自上游，个人版差异以更新说明为准。
+> [下载个人版 DMG / ZIP](https://github.com/XIANG-z25/Mac-Explorer/releases/latest) · [本次更新](docs/daily-1.13.0.md) · 源码分支：`zx/daily-native`。下方界面介绍来自上游，个人版差异以更新说明为准。
 
 <div align="center">
   <img src="design/icon-selected-mirrored.png" width="88" alt="Mac Explorer 图标">
@@ -47,7 +47,7 @@
 
 ## 下载与安装
 
-1. 前往 [个人版下载页面](https://github.com/XIANG-z25/Mac-Explorer/releases/latest)，下载 **Mac-Explorer-Daily-1.12.0-mac-arm64.dmg**。
+1. 前往 [个人版下载页面](https://github.com/XIANG-z25/Mac-Explorer/releases/latest)，下载 **Mac-Explorer-Daily-1.13.0-mac-arm64.dmg**。
 2. 退出旧版，打开 DMG，把 **Mac Explorer Daily.app** 拖入「应用程序」并替换同名应用，保留 Daily 的偏好设置。
 3. 安装包采用 ad-hoc 临时签名，未经 Apple 公证。如系统阻止打开，请确认下载来源后在「系统设置 → 隐私与安全性」允许打开。
 

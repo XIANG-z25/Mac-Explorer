@@ -22,7 +22,8 @@ enum NativeOpenWith {
 
   static func uniqueApplications(_ urls: [URL], defaultApplication: URL?) -> [NativeOpenWithApplication] {
     let defaultURL = defaultApplication?.resolvingSymlinksInPath()
-    let ownIDs = Set(["local.macexplorer.desktop", "local.macexplorer.native-prototype"])
+    // Include the running bundle so the Daily and validation builds never list themselves.
+    let ownIDs = Set(["local.macexplorer.desktop", "local.macexplorer.native-prototype", Bundle.main.bundleIdentifier].compactMap { $0 })
     func priority(_ url: URL) -> Int {
       if url == defaultURL { return 0 }
       if url.path.hasPrefix("/Applications/") || url.path.hasPrefix("/System/Applications/") { return 1 }

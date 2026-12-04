@@ -76,9 +76,8 @@ public enum NativeVolumes {
     return result
   }
 
-  private static var mountyDirectory: String {
-    FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".mounty", isDirectory: true).path
-  }
+  // Constant for the process; computed once instead of for every mount entry on each poll.
+  private static let mountyDirectory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".mounty", isDirectory: true).path
   private static func isMountyPath(_ path: String) -> Bool {
     (path as NSString).deletingLastPathComponent == mountyDirectory
   }
@@ -102,11 +101,12 @@ public enum NativeVolumes {
     return ((foundation ?? []) + missing.map { URL(fileURLWithPath: $0, isDirectory: true) })
       .filter { seen.insert($0.path).inserted }
   }
-  public static func isReadOnly(_ url: URL) -> Bool {
+  /// Pass `mounts` from a fresh `sidebarMounts()` call to avoid a second mount-table read.
+  public static func isReadOnly(_ url: URL, mounts: [String: UInt32]? = nil) -> Bool {
     guard url.isFileURL else { return false }
     let path = url.standardizedFileURL.path
     // The APFS system root is read-only, but firmlinked paths such as /Users are writable.
-    let mount = sidebarMounts().filter { root, _ in path == root || path.hasPrefix(root + "/") }
+    let mount = (mounts ?? sidebarMounts()).filter { root, _ in path == root || path.hasPrefix(root + "/") }
       .max { $0.key.count < $1.key.count }
     return mount.map { $0.value & UInt32(MNT_RDONLY) != 0 } ?? false
   }

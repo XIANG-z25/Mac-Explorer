@@ -38,6 +38,14 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   private var focusObserver: NSObjectProtocol?
   private var mountObservers: [NSObjectProtocol] = []
   private var sidebarMounts: [String: UInt32] = [:]
+  /// New windows start from the last snapshot, so their rows appear immediately and
+  /// the background refresh normally finds nothing to rebuild.
+  private static var knownSidebarVolumes: [SidebarVolume] = []
+  /// Volume rows are read off the main actor: capacity and flag lookups on an
+  /// offline or slow SMB share must not stall every sidebar rebuild.
+  private var sidebarVolumes = BrowserController.knownSidebarVolumes
+  private var sidebarVolumesTask: Task<Void, Never>?
+  private var sidebarVolumesPending = false
   private var readOnlyVolume = false
   var onLanguageChange: ((String) -> Void)?
   var onDetachTab: ((BrowserTab, NSPoint) -> Bool)?
@@ -261,7 +269,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     }
     content.addSubview(specialView); specialView.isHidden = true
     specialView.onNavigate = { [weak self] in self?.navigate(to: $0) }
-    specialView.onVolumesChanged = { [weak self] in self?.refreshProviderCloudDrives(force: true); self?.rebuildSidebar() }
+    specialView.onVolumesChanged = { [weak self] in self?.refreshProviderCloudDrives(force: true); self?.refreshSidebarVolumes() }
     specialView.onConnected = { [weak self] address in self?.rememberServer(address) }
     sidebarScroll.drawsBackground = false; sidebarScroll.hasVerticalScroller = true; sidebarScroll.autohidesScrollers = true; sidebarScroll.documentView = sidebarDocument; sidebar.addSubview(sidebarScroll)
     errorBar.color = ExplorerPalette.errorSurface; errorBar.addSubview(errorLabel); errorBar.addSubview(errorClose); errorBar.addSubview(exitSearch); errorBar.addSubview(privacySettings)
@@ -284,7 +292,8 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     preferenceSnapshot = preferences()
     preferencesObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: defaults, queue: .main) { [weak self] _ in self?.schedulePreferences() }
     placeMarker.color = ExplorerPalette.accent; placeMarker.isHidden = true
-    rebuildTabs(); rebuildSidebar(); layoutChrome(); updateMode(persist: false)
+    sidebarMounts = NativeVolumes.sidebarMounts()
+    rebuildTabs(); rebuildSidebar(); refreshSidebarVolumes(); layoutChrome(); updateMode(persist: false)
     inputMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .scrollWheel, .flagsChanged, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown]) { [weak self] event in
       guard let self else { return event }
       if self.handleFileInput(self.selectionManager.HandleInputEvent(event)) { return nil }
@@ -712,14 +721,30 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     return chosen.count == 1 && chosen[0].isDirectory && !chosen[0].isPackage && !viewingTrash && !isCloudLocation(chosen[0].url) ? chosen[0].url : nil
   }
   private func refreshMountedDrives(force: Bool = false) {
-    guard !stopped, force || sidebarMounts != NativeVolumes.sidebarMounts() else { return }
-    readOnlyVolume = NativeVolumes.isReadOnly(directory)
-    rebuildSidebar()
+    guard !stopped else { return }
+    // One non-blocking mount-table read serves the comparison and the read-only state.
+    let mounts = NativeVolumes.sidebarMounts()
+    guard force || sidebarMounts != mounts else { return }
+    sidebarMounts = mounts
+    readOnlyVolume = NativeVolumes.isReadOnly(directory, mounts: mounts)
+    refreshSidebarVolumes()
     specialView.refreshMountedVolumes()
     updateStatus()
   }
+  private func refreshSidebarVolumes() {
+    guard !stopped else { return }
+    guard sidebarVolumesTask == nil else { sidebarVolumesPending = true; return }
+    sidebarVolumesTask = Task { @MainActor [weak self] in
+      let volumes = await Task.detached(priority: .userInitiated) { SidebarVolume.current() }.value
+      guard let self, !self.stopped else { return }
+      self.sidebarVolumesTask = nil
+      Self.knownSidebarVolumes = volumes
+      if self.sidebarVolumes != volumes { self.sidebarVolumes = volumes; self.rebuildSidebar() }
+      // A mount event during the read may not be reflected in this snapshot.
+      if self.sidebarVolumesPending { self.sidebarVolumesPending = false; self.refreshSidebarVolumes() }
+    }
+  }
   private func rebuildSidebar() {
-    sidebarMounts = NativeVolumes.sidebarMounts()
     refreshProviderCloudDrives()
     let scroll = sidebarScroll.contentView.bounds.origin
     sidebarDocument.subviews.forEach { $0.removeFromSuperview() }; sidebarRows = []; placeRows = []
@@ -764,7 +789,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     row(NL("此电脑"), URL(string: "explorer://computer")!, "computer")
     sidebarRows.last?.1.expanded = true; sidebarRows.last?.1.onExpand = nil
     row((try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeNameKey]).volumeName) ?? "Macintosh HD", URL(fileURLWithPath: "/"), "drive", level: 1)
-    for volume in (try? NativeVolumes.list()) ?? [] where volume.path.hasPrefix("/Volumes/") && !providerCloudDrives.contains(where: { $0.url == volume.url.resolvingSymlinksInPath().standardizedFileURL }) {
+    for volume in sidebarVolumes where !providerCloudDrives.contains(where: { $0.url == volume.resolved }) {
       row(volume.name, volume.url, "drive", level: 1, canEject: volume.canEject)
     }
     if let cloudDrive { row("iCloud Drive", cloudDrive, "cloud") }
@@ -1071,6 +1096,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     addressBar.RevertEditChanges()
     directoryWatcher.stop(); automaticRead?.cancel(); reconnectTask?.cancel(); reconnectTask = nil; refreshWork?.cancel(); refreshWork = nil
     providerCloudDrivesTask?.cancel(); providerCloudDrivesTask = nil
+    sidebarVolumesTask?.cancel(); sidebarVolumesTask = nil
     loadTask?.cancel(); queryTask?.cancel(); searchTask?.cancel()
     vcsGeneration += 1; vcsTask?.cancel(); vcsPendingRefresh = nil
     paneReadTask?.cancel(); paneEntry = nil; panePreview = nil
@@ -2019,7 +2045,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
         guard let self, !self.busy else { return }
         self.busy = true; self.message = NL("正在检查重命名…"); self.updateStatus()
         let result = await Task.detached { Result { try FileActions.batchRenameConflicts(sources, options: options) } }.value
-        self.busy = false
+        self.busy = false; self.message = ""
         guard case .success(let conflicts) = result else {
           if case .failure(let error) = result { self.operationError = error.localizedDescription; self.render() }; return
         }
@@ -2305,7 +2331,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
       for address in addresses {
         guard !Task.isCancelled, self?.stopped == false, self?.defaults.bool(forKey: "autoReconnectSMB") == true else { break }
         do {
-          if try await connect(address) != nil, !Task.isCancelled { self?.rebuildSidebar() }
+          if try await connect(address) != nil, !Task.isCancelled { self?.refreshSidebarVolumes() }
         } catch { /* Keep the saved address for the next launch; network may be offline. */ }
       }
       self?.reconnectTask = nil
@@ -2318,7 +2344,8 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
       do {
         _ = try await Task.detached { try NativeVolumes.eject(url) }.value
         guard let self, !self.stopped else { return }
-        self.ejectingVolumes.remove(url.path); self.rebuildSidebar()
+        self.ejectingVolumes.remove(url.path)
+        self.sidebarVolumes.removeAll { $0.url.path == url.path }; self.rebuildSidebar(); self.refreshSidebarVolumes()
         if self.directory.isFileURL && (self.directory.path == url.path || self.directory.path.hasPrefix(url.path + "/")) { self.navigate(to: URL(string: "explorer://computer")!) }
         else if self.directory.scheme == "explorer", ["computer", "network"].contains(self.directory.host ?? "") { self.reload() }
       } catch {
@@ -2783,5 +2810,18 @@ extension BrowserController {
     tabs = urls.filter { seen.insert($0.absoluteString).inserted }.map { BrowserTab(history: [$0]) }
     activeTab = 0; prepareLocationState(BrowserLocationState()); restoreView(home, touch: true)
     if isViewLoaded { reload() }
+  }
+}
+
+/// The sidebar needs only these fields; `resolved` is computed with the list off the main actor.
+private struct SidebarVolume: Equatable, Sendable {
+  let url: URL
+  let resolved: URL
+  let name: String
+  let canEject: Bool
+  static func current() -> [SidebarVolume] {
+    ((try? NativeVolumes.list()) ?? []).filter { $0.path.hasPrefix("/Volumes/") }.map {
+      SidebarVolume(url: $0.url, resolved: $0.url.resolvingSymlinksInPath().standardizedFileURL, name: $0.name, canEject: $0.canEject)
+    }
   }
 }

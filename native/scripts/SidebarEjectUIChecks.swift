@@ -55,7 +55,8 @@ enum NativeSidebarEjectChecks {
     window.isReleasedWhenClosed = false; window.contentViewController = browser; browser.reload()
     defer { browser.stopObserving(); browser.filePasteboard.releaseGlobally(); window.close(); defaults.removePersistentDomain(forName: suite) }
     func rows() -> [ExplorerSidebarRow] { browser.sidebarDocument.subviews.compactMap { $0 as? ExplorerSidebarRow } }
-    try await until { !browser.loading && browser.entries.count == 1 }
+    // Volume rows are read off the main actor; wait for the fixture mount to arrive.
+    try await until { !browser.loading && browser.entries.count == 1 && rows().contains { $0.toolTip == mount.path } }
     window.contentView?.layoutSubtreeIfNeeded()
     guard let mountedRow = rows().first(where: { $0.toolTip == mount.path }), let eject = button(mountedRow) else { throw NativeSmoke.Failure(description: "Fixture mount is missing from sidebar") }
     try check(!eject.isHidden && eject.isEnabled, "The mounted installer has an enabled sidebar eject button")
