@@ -590,7 +590,8 @@ final class NameCell: NSTableCellView {
     nameLabel.font = ExplorerTypography.font()
     nameLabel.identifier = NSUserInterfaceItemIdentifier(entry.id)
     nameLabel.stringValue = name ?? entry.name; nameLabel.textColor = ExplorerPalette.text
-    alphaValue = entry.isHidden ? 0.6 : 1; toolTip = entry.url.path; icon.show(entry)
+    alphaValue = entry.isHidden ? 0.6 : 1
+    toolTip = entry.name; nameLabel.toolTip = entry.name; icon.toolTip = entry.name; icon.show(entry)
   }
   override func prepareForReuse() { super.prepareForReuse(); icon.clear(); checkbox.changed = nil; nameLabel.delegate = nil; nameLabel.abortEditing(); nameLabel.cell?.usesSingleLineMode = false; nameLabel.isEditable = false; nameLabel.isSelectable = false; nameLabel.isBordered = false; nameLabel.drawsBackground = false }
 }
@@ -1022,6 +1023,8 @@ final class ExplorerCollectionLayout: NSCollectionViewLayout {
   }
 }
 final class ItemSurface: SurfaceView {
+  var fullFileName = ""
+  let fileNameTip = NativeFileNameTip()
   var desktopAppearance = false
   var selected = false {
     didSet {
@@ -1063,9 +1066,29 @@ final class ItemSurface: SurfaceView {
     overlay.frame = NSRect(x: itemRect.minX, y: rect.minY, width: itemRect.width, height: ceil(measured.height) + 4)
     collection.addSubview(overlay); expandedName = overlay
   }
-  override func updateTrackingAreas() { super.updateTrackingAreas(); trackingAreas.forEach(removeTrackingArea); addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self)); hovered = explorerPointerIsInside(self) }
-  override func mouseEntered(with event: NSEvent) { hovered = explorerPointerIsInside(self) }
-  override func mouseExited(with event: NSEvent) { hovered = explorerPointerIsInside(self) }
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    refreshPointerHover()
+    let trackingRect = bounds.intersection(visibleRect)
+    if trackingAreas.count == 1, trackingAreas.first?.rect == trackingRect { return }
+    trackingAreas.forEach(removeTrackingArea)
+    if !trackingRect.isEmpty {
+      addTrackingArea(NSTrackingArea(rect: trackingRect, options: [.mouseEnteredAndExited, .activeInActiveApp], owner: self))
+    }
+  }
+  private func refreshPointerHover() {
+    let inside = explorerPointerIsInside(self)
+    guard hovered != inside else { return }
+    hovered = inside
+    if !inside { fileNameTip.hide() }
+  }
+  override func mouseEntered(with event: NSEvent) {
+    hovered = true
+    guard NSEvent.pressedMouseButtons == 0 else { return }
+    fileNameTip.schedule(name: fullFileName, in: self)
+  }
+  override func mouseExited(with event: NSEvent) { hovered = false; fileNameTip.hide() }
+  override func mouseDown(with event: NSEvent) { fileNameTip.hide(); super.mouseDown(with: event) }
   override func draw(_ dirtyRect: NSRect) {
     color.setFill(); bounds.fill()
     if selected || hovered { (selected ? ExplorerPalette.selection : ExplorerPalette.rowHover).setFill(); NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3).fill() }
@@ -1127,7 +1150,11 @@ final class IconItem: NSCollectionViewItem {
     nameLabel.stringValue = name ?? entry.name; kindLabel.stringValue = entry.kind + (entry.isDirectory ? "" : " · \(ExplorerFormat.size(entry.size))")
     dateLabel.stringValue = NL("修改日期：") + (entry.modified?.formatted(.dateTime.year().month().day()) ?? "—")
     pathLabel.stringValue = NL("位置：") + entry.url.deletingLastPathComponent().path
-    view.toolTip = entry.url.path; icon.show(entry, pixels: size > 64 ? 256 : size > 32 ? 128 : 64); surface.selected = isSelected; view.needsLayout = true
+    surface.fullFileName = entry.name
+    // The surface owns a deterministic hover tip for the whole icon cell.
+    // Avoid also showing AppKit's separate tooltip over its child views.
+    view.toolTip = nil; nameLabel.toolTip = nil; icon.toolTip = nil
+    icon.show(entry, pixels: size > 64 ? 256 : size > 32 ? 128 : 64); surface.selected = isSelected; view.needsLayout = true
     view.setAccessibilityLabel(entry.name)
   }
   func setDesktopAppearance() {

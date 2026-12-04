@@ -52,18 +52,22 @@ public enum FinderTags {
     String(value.split(separator: "\n", maxSplits: 1).first ?? "").trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
   }
 
+  private static let attribute = "com.apple.metadata:_kMDItemUserTags"
   private static func storedNames(at url: URL) throws -> [String] {
-    let attribute = "com.apple.metadata:_kMDItemUserTags"
-    let count = url.path.withCString { Darwin.getxattr($0, attribute, nil, 0, 0, 0) }
-    if count == -1 && errno == ENOATTR { return [] }
-    guard count >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-    var data = Data(count: count)
-    let read = data.withUnsafeMutableBytes { buffer in
-      url.path.withCString { Darwin.getxattr($0, attribute, buffer.baseAddress, count, 0, 0) }
+    // URL resource values can remain cached after an xattr edit. Read only this
+    // small attribute and never follow a symlink into an unrelated file.
+    let length = url.path.withCString { Darwin.getxattr($0, attribute, nil, 0, 0, XATTR_NOFOLLOW) }
+    if length < 0 && errno == ENOATTR { return [] }
+    guard length >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    guard length <= 64 * 1024 else { throw CocoaError(.fileReadCorruptFile) }
+    if length == 0 { return [] }
+    var data = Data(count: length)
+    let count = data.withUnsafeMutableBytes { buffer in
+      url.path.withCString { Darwin.getxattr($0, attribute, buffer.baseAddress, buffer.count, 0, XATTR_NOFOLLOW) }
     }
-    guard read >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-    data.count = read
-    guard let names = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String] else { throw CocoaError(.propertyListReadCorrupt) }
+    guard count >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    data.count = count
+    guard let names = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String] else { throw CocoaError(.fileReadCorruptFile) }
     return names
   }
 
@@ -72,13 +76,13 @@ public enum FinderTags {
     // this metadata as a binary property-list extended attribute.
     let path = url.path
     if names.isEmpty {
-      let result = path.withCString { Darwin.removexattr($0, "com.apple.metadata:_kMDItemUserTags", 0) }
+      let result = path.withCString { Darwin.removexattr($0, attribute, XATTR_NOFOLLOW) }
       guard result == 0 || errno == ENOATTR else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
       return
     }
     let data = try PropertyListSerialization.data(fromPropertyList: names, format: .binary, options: 0)
     let result = data.withUnsafeBytes { buffer in
-      path.withCString { Darwin.setxattr($0, "com.apple.metadata:_kMDItemUserTags", buffer.baseAddress, data.count, 0, 0) }
+      path.withCString { Darwin.setxattr($0, attribute, buffer.baseAddress, data.count, 0, XATTR_NOFOLLOW) }
     }
     guard result == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
   }

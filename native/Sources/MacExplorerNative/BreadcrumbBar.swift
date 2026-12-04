@@ -128,6 +128,7 @@ final class BreadcrumbBar: NSView {
     for button in buttons { button.removeFromSuperview() }
     buttons = items.enumerated().map { index, item in
       let button = BreadcrumbBarItemControl(title: item.title)
+      button.name.onCommandClick = { [weak self] in self?.owner?.onOpenTab?(item.Folder) }
       button.name.onPress = { [weak self] in self?._OnButtonPressNavigate(index) }
       button.name.toolTip = item.title
       button.name.onContextMenu = { [weak self] in self?._OnContextMenu($0) }

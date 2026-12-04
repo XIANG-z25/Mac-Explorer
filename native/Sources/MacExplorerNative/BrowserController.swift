@@ -24,6 +24,7 @@ struct BrowserTab {
 final class BrowserController: NSViewController, NSMenuItemValidation, NSTableViewDataSource, NSTableViewDelegate, NSCollectionViewDataSource, NSCollectionViewDelegate, NSTextFieldDelegate, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
   weak var desktop: NativeDesktop?
   var versionControl: NativeVersionControl?
+  var oneDriveFinderOpener: (URL, @escaping (Error?) -> Void) -> Void = NativeOneDriveFinder.open
   var systemIntegration: NativeSystemIntegration?
   private var vcsStatus: NativeVCSStatus?
   private var vcsGeneration = 0
@@ -35,6 +36,9 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   private var reconnectTask: Task<Void, Never>?
   private var groupingDay = Calendar.current.startOfDay(for: Date())
   private var focusObserver: NSObjectProtocol?
+  private var mountObservers: [NSObjectProtocol] = []
+  private var sidebarMounts: [String: UInt32] = [:]
+  private var readOnlyVolume = false
   var onLanguageChange: ((String) -> Void)?
   var onDetachTab: ((BrowserTab, NSPoint) -> Bool)?
   private(set) var tabs: [BrowserTab]
@@ -50,7 +54,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   private var pendingLocationState: BrowserLocationState?
   var directory: URL { tabs[activeTab].directory }
   private var viewingTrash: Bool { directory.absoluteString == "explorer://trash" || directory.isFileURL && (directory.path == home.appendingPathComponent(".Trash").path || directory.path.hasPrefix(home.appendingPathComponent(".Trash").path + "/") || directory.pathComponents.contains(".Trashes")) }
-  private var writable: Bool { directory.isFileURL && !searchActive && !viewingTrash }
+  private var writable: Bool { directory.isFileURL && !searchActive && !viewingTrash && !readOnlyVolume }
   var selectedPaths: Set<String> {
     get { Set(selectedEntries().map(\.id)) }
     set { selectionManager.replaceSelection(paths: newValue) }
@@ -119,6 +123,8 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   private var providerCloudDrives: [NativeCloudDrive] = []
   private var providerCloudDrivesCheckedAt = Date.distantPast
   private var providerCloudDrivesHomePath = ""
+  private var providerCloudDrivesTask: Task<[NativeCloudDrive], Never>?
+  private var providerCloudDrivesRefreshPending = false
   private var virtualLocation = ""
   private var savedFolderViews: [String: [String: Any]] = [:]
   private var expanded = Set<String>()
@@ -183,6 +189,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   private var paneReadEntry: FileEntry?
   private var paneReadTask: Task<NativeFilePreview, Error>?
   private var panePreview: (FileEntry, NativeFilePreview)?
+  private var paneTextView: (scroll: NSScrollView, text: NSTextView)?
 
   init(initial: URL, defaults: UserDefaults, desktop: NativeDesktop? = nil) {
     self.desktop = desktop
@@ -231,6 +238,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     for (control, tip) in [(backButton, NL("后退 ⌘[")), (forwardButton, NL("前进 ⌘]")), (upButton, NL("向上一级 ⌘↑")), (refreshButton, NL("刷新 ⌘R"))] { control.toolTip = tip }
     addressBar.recentPaths = defaults.stringArray(forKey: "typedPaths") ?? []
     addressBar.onHistoryChanged = { [weak self] in self?.defaults.set($0, forKey: "typedPaths") }
+    addressBar.onOpenTab = { [weak self] in self?.openTab(at: $0) }
     addressBar.onAddressDestination = { [weak self] in try self?.openAddressDestination($0) }
     addressBar.labelForPath = { [weak self] in self?.locationLabel($0) ?? $0.lastPathComponent }
     addressBar.onCopyAddress = { [weak self] location, asItem in
@@ -284,7 +292,9 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
       return event
     }
     vcsTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-      guard let self, self.vcsStatus != nil, self.view.window?.isKeyWindow == true, !self.automaticRefreshBlocked else { return }; self.refreshVCS()
+      guard let self, self.view.window?.isVisible == true else { return }
+      self.refreshMountedDrives()
+      if self.vcsStatus != nil, self.view.window?.isKeyWindow == true, !self.automaticRefreshBlocked { self.refreshVCS() }
     }
     groupingTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
       guard let self, !self.stopped, self.groupMode == .modified || self.groupMode == .created else { return }
@@ -293,8 +303,15 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     groupingTimer?.tolerance = 10
     focusObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
       guard let self, note.object as? NSWindow === self.view.window else { return }
+      self.refreshMountedDrives()
       self.refreshVisibleIcons()
       if !self.automaticRefreshBlocked { self.refreshVCS(force: true) }
+    }
+    let workspace = NSWorkspace.shared.notificationCenter
+    for event in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
+      mountObservers.append(workspace.addObserver(forName: event, object: nil, queue: .main) { [weak self] _ in
+        self?.refreshMountedDrives(force: true)
+      })
     }
     paletteObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.view.needsLayout = true }
   }
@@ -591,6 +608,11 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
         guard let self, let index = self.tabs.firstIndex(where: { $0.id == id }) else { return }
         self.switchTab(to: index)
       }
+      item.onContextMenu = { [weak self] event in
+        guard let self, let window = self.view.window else { return }
+        ExplorerMenu.show([ExplorerMenuItem(title: NL("复制标签页"), icon: "copy", action: { [weak self] in self?.duplicateTab(id: id) })],
+          at: window.convertPoint(toScreen: event.locationInWindow), owner: window)
+      }
       item.onClose = { [weak self] in
         guard let self, let index = self.tabs.firstIndex(where: { $0.id == id }) else { return }
         self.closeTab(at: index)
@@ -617,7 +639,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   func locationLabel(_ url: URL) -> String {
     if url.scheme == "explorer" { return ["computer": NL("此电脑"), "airdrop": NL("隔空投送"), "network": NL("网络"), "trash": NL("回收站")][url.host ?? ""] ?? NL("此电脑") }
     if url == cloudDrive { return "iCloud Drive" }
-    if let drive = providerCloudDrives.first(where: { $0.url == url.resolvingSymlinksInPath().standardizedFileURL }) { return drive.name }
+    if let drive = providerCloudDrives.first(where: { $0.url == url.standardizedFileURL || $0.sourceURLs.contains(url.standardizedFileURL) }) { return drive.name }
     if let name = places.importedNames[url.path] { return name }
     if url.path == "/" { return "Macintosh HD" }; if url.path == home.path { return NL("个人文件夹") }
     if url == home.appendingPathComponent(".Trash") { return NL("回收站") }
@@ -632,16 +654,29 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     }
   }
   private func refreshProviderCloudDrives(force: Bool = false) {
-    let homePath = home.resolvingSymlinksInPath().standardizedFileURL.path
+    guard !stopped else { return }
+    guard providerCloudDrivesTask == nil else { providerCloudDrivesRefreshPending = providerCloudDrivesRefreshPending || force; return }
+    let targetHome = home, homePath = home.standardizedFileURL.path
     guard force || homePath != providerCloudDrivesHomePath || Date().timeIntervalSince(providerCloudDrivesCheckedAt) >= 8 else { return }
     providerCloudDrivesCheckedAt = Date()
     providerCloudDrivesHomePath = homePath
-    providerCloudDrives = NativeCloudDrives.discover(home: home)
+    let task = Task.detached(priority: .utility) { NativeCloudDrives.discover(home: targetHome) }
+    providerCloudDrivesTask = task
+    Task { @MainActor [weak self] in
+      let drives = await task.value
+      guard let self, !self.stopped else { return }
+      self.providerCloudDrivesTask = nil
+      let retry = self.providerCloudDrivesRefreshPending
+      self.providerCloudDrivesRefreshPending = false
+      guard self.home.standardizedFileURL.path == homePath else { self.refreshProviderCloudDrives(force: true); return }
+      if self.providerCloudDrives != drives { self.providerCloudDrives = drives; self.rebuildSidebar(); self.rebuildTabs() }
+      if retry { self.refreshProviderCloudDrives(force: true) }
+    }
   }
   private func isCloudLocation(_ url: URL) -> Bool {
-    let resolved = url.resolvingSymlinksInPath().standardizedFileURL
-    if let cloudDrive, resolved == cloudDrive.resolvingSymlinksInPath().standardizedFileURL { return true }
-    return providerCloudDrives.contains { $0.url == resolved }
+    let path = url.standardizedFileURL
+    if path == home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs").standardizedFileURL { return true }
+    return providerCloudDrives.contains { $0.url == path || $0.sourceURLs.contains(path) }
   }
   var pinnedPaths: [String] { places.visible(defaultPaths: defaultPlaces.map { $0.0.path }).filter { !isCloudLocation(URL(fileURLWithPath: $0)) } }
   private func savePlaces() { places.save(to: defaults); NotificationCenter.default.post(name: Self.placesChanged, object: defaults) }
@@ -676,7 +711,15 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     let chosen = selectedEntries()
     return chosen.count == 1 && chosen[0].isDirectory && !chosen[0].isPackage && !viewingTrash && !isCloudLocation(chosen[0].url) ? chosen[0].url : nil
   }
+  private func refreshMountedDrives(force: Bool = false) {
+    guard !stopped, force || sidebarMounts != NativeVolumes.sidebarMounts() else { return }
+    readOnlyVolume = NativeVolumes.isReadOnly(directory)
+    rebuildSidebar()
+    specialView.refreshMountedVolumes()
+    updateStatus()
+  }
   private func rebuildSidebar() {
+    sidebarMounts = NativeVolumes.sidebarMounts()
     refreshProviderCloudDrives()
     let scroll = sidebarScroll.contentView.bounds.origin
     sidebarDocument.subviews.forEach { $0.removeFromSuperview() }; sidebarRows = []; placeRows = []
@@ -715,6 +758,9 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     let icons = Dictionary(uniqueKeysWithValues: defaultPlaces.map { ($0.0.path, $0.1) })
     for path in pinnedPaths { let url = URL(fileURLWithPath: path); row(locationLabel(url), url, icons[path] ?? "folder", pinned: true) }
     divider()
+    if Bundle.main.object(forInfoDictionaryKey: "ExplorerPersonalBuild") as? Bool == true {
+      row(NL("安卓手机（USB）"), URL(string: "explorer://android")!, "computer")
+    }
     row(NL("此电脑"), URL(string: "explorer://computer")!, "computer")
     sidebarRows.last?.1.expanded = true; sidebarRows.last?.1.onExpand = nil
     row((try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeNameKey]).volumeName) ?? "Macintosh HD", URL(fileURLWithPath: "/"), "drive", level: 1)
@@ -761,7 +807,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   }
   private func sidebarDrag(_ info: NSDraggingInfo, target: URL, row: ExplorerSidebarRow?, y: CGFloat, pinned: Bool) -> NSDragOperation {
     placeMarker.isHidden = true
-    guard !busy, let row else { return [] }
+    guard !busy, let row, !NativeOneDriveFinder.handles(target, home: home) else { return [] }
     if target.absoluteString == "explorer://airdrop", info.draggingPasteboard.availableType(from: [ExplorerSidebarRow.placeType]) == nil, info.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) { return .copy }
     if let index = sidebarInsertion(info, target: target, y: y, pinned: pinned), let place = placeRows.first(where: { $0.0.path == target.path }) {
       let after = index > (pinnedPaths.firstIndex(of: target.path) ?? 0)
@@ -877,7 +923,22 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     }
   }
 
+  @discardableResult
+  func openOneDriveInFinder(_ url: URL) -> Bool {
+    guard NativeOneDriveFinder.handles(url, home: home) else { return false }
+    oneDriveFinderOpener(url) { [weak self] error in
+      DispatchQueue.main.async {
+        guard let self, !self.stopped else { return }
+        if let error { self.operationError = error.localizedDescription; self.lastError = self.operationError; self.render() }
+        else { self.message = NL("已在 Finder 中打开 OneDrive"); self.updateStatus() }
+      }
+    }
+    return true
+  }
+
   func navigate(to url: URL, addHistory: Bool = true) {
+    if url.absoluteString == "explorer://android" { NativeAndroidWindow.present(); return }
+    guard !openOneDriveInFinder(url) else { return }
     if let desktop { desktop.openFolder(url); return }
     let target = url.standardizedFileURL
     let source = directory
@@ -898,6 +959,11 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   }
   @objc func reload() {
     guard !stopped else { return }
+    if openOneDriveInFinder(directory) {
+      tabs[activeTab].history[tabs[activeTab].index] = home
+      selectionManager.SelectionChange(.clear); pendingLocationState = nil
+      search.stringValue = ""; searchActive = false; restoreView(home, touch: true)
+    }
     if pendingLocationState == nil {
       rememberLocationState()
       var state = tabs[activeTab].locationStates[tabs[activeTab].index] ?? BrowserLocationState()
@@ -910,6 +976,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     ExplorerMenu.dismiss(); generation += 1; queryGeneration += 1; loadTask?.cancel(); queryTask?.cancel(); searchTask?.cancel()
     vcsStatus = nil; vcsGeneration += 1; vcsTask?.cancel(); vcsPendingRefresh = nil
     let token = generation, target = directory
+    readOnlyVolume = NativeVolumes.isReadOnly(target)
     let keepContents = !loadingWithoutContents && (target.isFileURL || viewingTrash) && snapshot.map { sameLocation($0.directory, target) } == true
     startedAt = Date(); loading = true; lastError = nil
     loadingReplacesContents = !keepContents
@@ -1003,11 +1070,14 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     selectionManager.endTracking()
     addressBar.RevertEditChanges()
     directoryWatcher.stop(); automaticRead?.cancel(); reconnectTask?.cancel(); reconnectTask = nil; refreshWork?.cancel(); refreshWork = nil
+    providerCloudDrivesTask?.cancel(); providerCloudDrivesTask = nil
     loadTask?.cancel(); queryTask?.cancel(); searchTask?.cancel()
     vcsGeneration += 1; vcsTask?.cancel(); vcsPendingRefresh = nil
     paneReadTask?.cancel(); paneEntry = nil; panePreview = nil
+    paneTextView?.scroll.removeFromSuperview(); paneTextView = nil
     inputNavigation?.close(); inputNavigation = nil; preferencesWork?.cancel(); vcsTimer?.invalidate(); vcsTimer = nil; groupingTimer?.invalidate(); groupingTimer = nil
     if let focusObserver { NotificationCenter.default.removeObserver(focusObserver); self.focusObserver = nil }
+    for observer in mountObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }; mountObservers = []
     if let preferencesObserver { NotificationCenter.default.removeObserver(preferencesObserver); self.preferencesObserver = nil }
     if let inputMonitor { NSEvent.removeMonitor(inputMonitor); self.inputMonitor = nil }
     if let paletteObserver { NotificationCenter.default.removeObserver(paletteObserver); self.paletteObserver = nil }
@@ -1108,13 +1178,14 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     commands["cut"]?.isEnabled = count > 0 && !busy && !viewingTrash; commands["copy"]?.isEnabled = count > 0 && !busy
     commands["paste"]?.isEnabled = (!clipboard.isEmpty || filePasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])) && !busy && writable
     let network = networkDeletionHint
-    commands["rename"]?.isEnabled = count == 1 && !busy && !viewingTrash; commands["trash"]?.isEnabled = count > 0 && !busy && !viewingTrash && !network
-    commands["trash"]?.toolTip = network ? NL("暂不支持删除网络项目。") : NL("删除") + " " + shortcutHint("trash")
+    commands["rename"]?.isEnabled = count == 1 && !busy && !viewingTrash; commands["trash"]?.isEnabled = count > 0 && !busy && !viewingTrash
+    commands["trash"]?.toolTip = network ? NL("移入 NAS 回收站") : NL("删除") + " " + shortcutHint("trash")
     commands["airdrop"]?.isEnabled = count > 0 && !busy; commands["terminal"]?.isEnabled = directory.isFileURL && !busy
     commands["undo"]?.isEnabled = !undoChanges.isEmpty && !busy; commands["refresh"]?.isEnabled = !busy
     commands["batchRename"]?.isEnabled = count >= 2 && !busy && !viewingTrash
     if let vcsStatus, vcsStatus.error == nil { status.stringValue += "     \(vcsStatus.kind == .git ? "Git" : "SVN") · \(vcsStatus.branch)" }
-    if !directory.isFileURL { status.stringValue = locationLabel(directory) }
+    if !directory.isFileURL { status.stringValue = locationLabel(directory) + (message.isEmpty ? "" : "     \(message)") }
+    if readOnlyVolume { status.stringValue += "     " + NL("磁盘以只读方式挂载") }
     newButton.isEnabled = !busy && writable; detailViewButton.active = mode == .details; iconViewButton.active = mode == .icons; previewButton.active = paneMode == "preview"
   }
   private func configureCollectionLayout() {
@@ -1125,6 +1196,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     if collectionLayout.mode != mode {
       collectionLayout = ExplorerCollectionLayout()
       collectionLayout.mode = mode
+      collectionLayout.groupHeaderRows = Set(displayRows.indices.filter { displayRows[$0].group != nil })
       if isViewLoaded { collection.collectionViewLayout = collectionLayout }
     }
     collectionLayout.mode = mode; collectionLayout.iconSize = iconSize; collectionLayout.compact = compact
@@ -1468,10 +1540,30 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     tabs = [tab]; activeTab = 0; prepareLocationState(tab.locationStates[tab.index] ?? BrowserLocationState()); restoreView(tab.directory, touch: true)
   }
   func openTab(at url: URL) {
+    if url.absoluteString == "explorer://android" { NativeAndroidWindow.present(); return }
+    guard !openOneDriveInFinder(url) else { return }
     if let desktop { desktop.openFolder(url); return }
     rememberLocationState()
-    tabs.append(BrowserTab(history: [url])); activeTab = tabs.count - 1; prepareLocationState(BrowserLocationState()); search.stringValue = ""; searchActive = false; restoreView(directory, touch: true); reload()
-    view.layoutSubtreeIfNeeded(); tabsDocument.subviews.last?.scrollToVisible(tabsDocument.subviews.last!.bounds)
+    insertTab(BrowserTab(history: [url]), at: tabs.count)
+  }
+  private func duplicateTab(id: UUID) {
+    guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+    rememberLocationState()
+    let source = tabs[index]
+    let state = source.locationStates[source.index] ?? BrowserLocationState()
+    insertTab(BrowserTab(history: [source.directory], locationStates: [0: state]), at: index + 1)
+  }
+  private func insertTab(_ tab: BrowserTab, at index: Int) {
+    tabs.insert(tab, at: index)
+    activeTab = index
+    prepareLocationState(tab.locationStates[tab.index] ?? BrowserLocationState())
+    search.stringValue = ""; searchActive = false
+    restoreView(directory, touch: true); reload()
+    view.layoutSubtreeIfNeeded()
+    if tabsDocument.subviews.indices.contains(index) {
+      let item = tabsDocument.subviews[index]
+      item.scrollToVisible(item.bounds)
+    }
   }
   @objc func newTab() { openTab(at: NativeStartLocation.load(defaults).url(home: home, defaults: defaults)) }
   @objc func closeTab() { if desktop != nil { return }; closeTab(at: activeTab) }
@@ -1544,11 +1636,18 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     }
   }
 
+  func applySearchFilters(_ filters: FileSearchFilters) {
+    searchFilters = filters
+    defaults.set(searchFilters.propertyList, forKey: "searchFilters")
+    searchBox.filtersActive = !searchFilters.isDefault
+    if !search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !searchFilters.isDefault { performSearch() }
+    else { searchActive = false; reload() }
+  }
+
   private func showSearchFilters() {
     guard view.window != nil else { return }
     func set(_ update: (inout FileSearchFilters) -> Void) {
-      update(&searchFilters); defaults.set(searchFilters.propertyList, forKey: "searchFilters"); searchBox.filtersActive = !searchFilters.isDefault
-      if !search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !searchFilters.isDefault { performSearch() } else { searchActive = false; reload() }
+      var filters = searchFilters; update(&filters); applySearchFilters(filters)
     }
     func choices<T: CaseIterable & RawRepresentable>(_ values: T.AllCases, title: (T) -> String, selected: T, update: @escaping (T) -> Void) -> [ExplorerMenuItem] where T.RawValue == String {
       values.map { value in ExplorerMenuItem(title: title(value), checked: value == selected, radio: true, action: { update(value) }) }
@@ -1572,9 +1671,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   private func editSearchTag() {
     guard let window = view.window else { return }
     ExplorerDialogs.searchTag(in: window, initial: searchFilters.tag) { [weak self] tag in
-      guard let self else { return }; self.searchFilters.tag = tag
-      self.defaults.set(self.searchFilters.propertyList, forKey: "searchFilters"); self.searchBox.filtersActive = !self.searchFilters.isDefault
-      self.performSearch()
+      guard let self else { return }; var filters = self.searchFilters; filters.tag = tag; self.applySearchFilters(filters)
     }
   }
 
@@ -1661,6 +1758,8 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     }
     var items: [ExplorerMenuItem] = []
     if let first {
+      let networkLocation = deletionNetworkLocation ?? NativeFileFailure.networkLocationSnapshot()
+      let network = chosen.contains { networkLocation($0.url) == true }
       items = [ExplorerMenuItem(title: NL("打开"), icon: "folder", shortcut: shortcutHint("open"), action: { [weak self] in self?.openSelected() }), openWithMenu(chosen.map(\.url))]
       if !first.isDirectory {
         items.append(ExplorerMenuItem(title: NL("使用文本编辑"), icon: "document", enabled: chosen.allSatisfy { !$0.isDirectory }, action: { [weak self] in self?.openAsText(chosen.map(\.url)) }))
@@ -1681,7 +1780,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
         ExplorerMenuItem(title: NL("Finder 标签…"), icon: "tag", enabled: !busy, action: { [weak self] in self?.editFinderTags() }),
         ExplorerMenuItem(title: NL("重命名"), icon: "rename", enabled: chosen.count == 1 && !busy, shortcut: shortcutHint("rename"), action: { [weak self] in self?.renameSelected() }),
         ExplorerMenuItem(title: NL("批量重命名"), icon: "rename", enabled: chosen.count >= 2 && !busy, action: { [weak self] in self?.batchRenameSelected() }),
-        ExplorerMenuItem(title: deletionTitle, icon: "trash", enabled: !busy && !networkDeletionHint, shortcut: shortcutHint("trash"), action: { [weak self] in self?.trashSelected() })]
+        ExplorerMenuItem(title: deletionTitle, icon: "trash", enabled: !busy, shortcut: shortcutHint("trash"), action: { [weak self] in self?.trashSelected() })]
       if first.isDirectory, !isCloudLocation(first.url) {
         items.append(ExplorerMenuItem(title: pinnedPaths.contains(first.url.path) ? NL("从快速访问取消固定") : NL("固定到快速访问"), icon: "pin", divider: true, action: { [weak self] in self?.togglePin(first.url) }))
       }
@@ -1740,7 +1839,13 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     let single = count == 1 ? index.map { entries[$0] } : nil
     paneEntry = !stopped && paneMode == "details" ? single.flatMap { NativeFilePreview.supports($0) ? $0 : nil } : nil
     if paneReadEntry != paneEntry { paneReadTask?.cancel() }
-    if panePreview?.0 != paneEntry { panePreview = nil }
+    if panePreview?.0 != paneEntry {
+      panePreview = nil
+      if let preview = paneTextView, !preview.text.string.isEmpty {
+        preview.text.string = ""
+        preview.text.scrollToBeginningOfDocument(nil)
+      }
+    }
     detailsPreview?.previewItem = nil; detailsPreview?.removeFromSuperview(); detailsPreview = nil
     pane.subviews.forEach { $0.removeFromSuperview() }; paneBody.subviews.forEach { $0.removeFromSuperview() }
     guard !paneMode.isEmpty else { return }
@@ -1793,8 +1898,17 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   }
   private func showPaneText(_ result: NativeFilePreview) {
     guard let text = result.text else { return }
-    let preview = NSTextView(); preview.string = text; preview.isEditable = false; preview.font = .monospacedSystemFont(ofSize: 11, weight: .regular); preview.textColor = ExplorerPalette.text; preview.backgroundColor = ExplorerPalette.surface
-    let scroll = ExplorerScrollView(); scroll.documentView = preview; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.identifier = NSUserInterfaceItemIdentifier("text-preview"); paneBody.addSubview(scroll)
+    if paneTextView == nil {
+      // A plain-text preview can reuse one layout stack for the lifetime of this browser.
+      let preview = NSTextView(usingTextLayoutManager: false)
+      preview.isEditable = false; preview.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+      let scroll = ExplorerScrollView(); scroll.documentView = preview; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.identifier = NSUserInterfaceItemIdentifier("text-preview")
+      paneTextView = (scroll, preview)
+    }
+    guard let preview = paneTextView else { return }
+    if preview.text.string != text { preview.text.string = text; preview.text.scrollToBeginningOfDocument(nil) }
+    preview.text.textColor = ExplorerPalette.text; preview.text.backgroundColor = ExplorerPalette.surface
+    paneBody.addSubview(preview.scroll)
     let heading = label(NL("内容预览"), size: 12); heading.identifier = NSUserInterfaceItemIdentifier("text-heading"); paneBody.addSubview(heading)
     if result.truncated { let note = label(NL("仅显示前 16 KB"), size: 11, color: ExplorerPalette.secondary); note.identifier = NSUserInterfaceItemIdentifier("text-limit"); paneBody.addSubview(note) }
   }
@@ -1897,15 +2011,19 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   }
   private func batchRenameSelected() {
     guard !busy, !viewingTrash, let window = view.window else { return }
-    let sources = selectedEntries().map(\.url)
+    let selection = selectedEntries()
+    let sources = selection.map(\.url)
     guard sources.count >= 2 else { return }
-    ExplorerDialogs.batchRename(in: window, sources: sources) { [weak self] options in
+    ExplorerDialogs.batchRename(in: window, sources: sources, directories: selection.map(\.isDirectory)) { [weak self] options in
       Task { [weak self] in
+        guard let self, !self.busy else { return }
+        self.busy = true; self.message = NL("正在检查重命名…"); self.updateStatus()
         let result = await Task.detached { Result { try FileActions.batchRenameConflicts(sources, options: options) } }.value
+        self.busy = false
         guard case .success(let conflicts) = result else {
-          if case .failure(let error) = result { self?.operationError = error.localizedDescription; self?.render() }; return
+          if case .failure(let error) = result { self.operationError = error.localizedDescription; self.render() }; return
         }
-        guard let self else { return }
+        self.updateStatus()
         if conflicts.isEmpty {
           self.runOperation { FileActions.batchRename(sources, options: options) }
           return
@@ -1985,10 +2103,40 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     selectedHiddenNetwork = selectedHiddenEntries.contains { networkLocation(entries[$0].url) == true }
   }
   private var networkDeletionHint: Bool { selectedHiddenNetwork || !selectedNetworkRows.isEmpty }
-  private var deletionTitle: String { NL("删除") }
+  private var deletionTitle: String { networkDeletionHint ? NL("移入 NAS 回收站") : NL("删除") }
+  private func recycleNASSelection(_ sources: [URL], window: NSWindow) {
+    busy = true; message = NL("正在检查 NAS 回收站…"); operationError = nil; updateStatus()
+    Task { @MainActor [weak self, weak window] in
+      let prepared = await Task.detached { Result { try NASRecycle.prepare(sources) } }.value
+      guard let self else { return }
+      self.busy = false; self.message = ""; self.updateStatus()
+      guard let window, !self.stopped else { return }
+      switch prepared {
+      case .failure(let error): self.operationError = error.localizedDescription; self.render()
+      case .success(let plans):
+        let shown = sources.prefix(5).map(\.lastPathComponent).joined(separator: "\n")
+        ExplorerDialogs.confirm(in: window, title: NL("移入 NAS 回收站"),
+          detail: NL("将 {0} 个项目移入 NAS 回收站？", sources.count) + "\n" + shown,
+          confirmTitle: NL("移入 NAS 回收站")) { [weak self] in
+          guard let self else { return }
+          self.readClipboard(); let version = self.clipboardChange
+          self.runAsyncOperation(selectResults: false, completion: { [weak self] result in
+            guard let self else { return }
+            let removed = Set(result.changes.compactMap { $0.source?.path })
+            if self.clipboardChange == version, self.filePasteboard.changeCount == version {
+              self.clipboard.removeAll { removed.contains($0.path) }
+              if self.clipboard.isEmpty { self.isCut = false }
+              if !removed.isEmpty { self.writeClipboard() }
+            }
+          }) { await Task.detached { NASRecycle.move(plans) }.value }
+        }
+      }
+    }
+  }
   private func trashSelected() {
     let sources = selectedEntries().map(\.url)
     guard !busy, !sources.isEmpty, !viewingTrash, let window = view.window else { return }
+    if networkDeletionHint { recycleNASSelection(sources, window: window); return }
     let origin = tabs[activeTab].id, originDirectory = directory
     let perform: ([PreparedDeletion]) -> Void = { [weak self, weak window] plans in
       guard let self, let window else { return }
@@ -2357,6 +2505,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   }
   private func dropOperation(_ info: NSDraggingInfo, target: URL, fromTab: Bool = false) -> NSDragOperation {
     guard !busy, fromTab || writable, target.isFileURL,
+          !NativeOneDriveFinder.handles(target, home: home),
           target.path != home.appendingPathComponent(".Trash").path, !target.path.hasPrefix(home.appendingPathComponent(".Trash").path + "/"), !target.pathComponents.contains(".Trashes") else { return [] }
     if ArchiveDrag.source(of: info) != nil { return .copy }
     guard

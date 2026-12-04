@@ -145,6 +145,8 @@ enum LatestCoreChecks {
     defaults.set("home", forKey: NativeStartLocation.preferenceKey)
     try expect(NativeStartLocation.initialURL(explicit: nil, defaults: defaults, home: root) == root, "Personal folder uses the caller's configured home")
     try expect(NativeStartLocation.initialURL(explicit: "explorer://computer", defaults: defaults, home: root).absoluteString == "explorer://computer", "An explicit This PC URL overrides personal folder")
+    defaults.set("downloads", forKey: NativeStartLocation.preferenceKey)
+    try expect(NativeStartLocation.initialURL(explicit: nil, defaults: defaults, home: root).path == root.appendingPathComponent("Downloads").path, "Legacy Downloads startup preference remains supported")
     for invalid in ["network", "trash", "smb://fixture/share", folder.path, 1, ["computer"]] as [Any] {
       defaults.set(invalid, forKey: NativeStartLocation.preferenceKey)
       try expect(NativeStartLocation.load(defaults).url(home: root) == root, "Unknown startup values safely fall back without opening arbitrary paths")

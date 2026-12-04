@@ -18,6 +18,7 @@ final class AddressBand: NSView {
   var showHidden = false
   var recentPaths: [String] = []
   var onHistoryChanged: (([String]) -> Void)?
+  var onOpenTab: ((URL) -> Void)?
   var onAddressDestination: ((AddressDestination) throws -> Void)?
   var onCopyAddress: ((URL, Bool) -> Void)?
   var onFileDragValidate: ((NSDraggingInfo, URL) -> NSDragOperation)?
