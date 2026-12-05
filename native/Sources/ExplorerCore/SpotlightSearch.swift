@@ -25,10 +25,28 @@ enum SpotlightSearch {
   }
 
   /// Whether Spotlight knows anything under the folder (external, network and
-  /// excluded locations are usually not indexed).
-  static func isIndexed(_ scope: URL) -> Bool {
+  /// excluded locations are usually not indexed). A location without an index answers
+  /// at once; a large indexed one such as the home folder gathers every item for
+  /// seconds before reporting the first, so a query still gathering after `wait`
+  /// counts as indexed.
+  static func isIndexed(_ scope: URL, wait: TimeInterval = 0.5) -> Bool {
     // A bare "*" name never matches; every indexed item conforms to public.item.
-    run("kMDItemContentTypeTree == \"public.item\"", in: scope, limit: 1)?.paths.isEmpty == false
+    guard let query = MDQueryCreate(kCFAllocatorDefault, "kMDItemContentTypeTree == \"public.item\"" as CFString, nil, nil) else { return false }
+    MDQuerySetSearchScope(query, [scope.path] as CFArray, 0)
+    MDQuerySetMaxCount(query, 1)
+    // The query is used only on its own queue.
+    let queue = DispatchQueue(label: "SpotlightSearch.isIndexed")
+    MDQuerySetDispatchQueue(query, queue)
+    guard queue.sync(execute: { MDQueryExecute(query, 0) }) else { return false }
+    defer { queue.sync { MDQueryStop(query) } }
+    let deadline = ProcessInfo.processInfo.systemUptime + wait
+    while true {
+      let (count, complete) = queue.sync { (MDQueryGetResultCount(query), MDQueryIsGatheringComplete(query)) }
+      if count > 0 { return true }
+      if complete { return false }
+      if ProcessInfo.processInfo.systemUptime >= deadline { return true }
+      usleep(5_000)
+    }
   }
 
   /// A quoted query value; `*` and `?` stay wildcards only when asked.

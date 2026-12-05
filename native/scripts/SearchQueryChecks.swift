@@ -87,6 +87,10 @@ enum SearchQueryChecks {
     try check(try names("small") == ["small.txt"], "Plain name search is unchanged")
     let content = try FileSearch.search(in: root, query: "内容:预算", showHidden: false, now: now, spotlight: false)
     try check(content.entries.isEmpty && content.contentsUnavailable, "Contents without the index report it")
-    print("SearchQueryChecks: \(count) checks passed; Spotlight query text only, no index access.")
+    // Temporary folders are never indexed; the answer must not wait for a full gather.
+    let started = ProcessInfo.processInfo.systemUptime
+    let indexed = SpotlightSearch.isIndexed(root.resolvingSymlinksInPath())
+    try check(!indexed && ProcessInfo.processInfo.systemUptime - started < 1, "A folder without an index is recognised at once")
+    print("SearchQueryChecks: \(count) checks passed; Spotlight query text plus one index probe of a temporary folder.")
   }
 }

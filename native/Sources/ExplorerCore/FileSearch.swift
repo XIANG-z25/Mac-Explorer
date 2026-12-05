@@ -182,8 +182,9 @@ public enum FileSearch {
         guard try plan.textInContents || nameMatches(entry.name) else { continue }
         matches.append(entry); found.insert(display)
       }
-      if let hits, !hits.paths.isEmpty {
-        // The index covered this folder, so the reading limit cut nothing off.
+      // The index covered this folder, so the reading limit cut nothing off. No hits from
+      // an indexed folder means nothing matched beyond the limit either.
+      if let hits, !hits.paths.isEmpty || (truncated && SpotlightSearch.isIndexed(scope)) {
         truncated = hits.truncated || matches.count >= 1_000
       }
       if !parsed.contents.isEmpty, hits?.paths.isEmpty != false { contentsUnavailable = !SpotlightSearch.isIndexed(scope) }
