@@ -1106,5 +1106,9 @@
   "连接手机超时。请重新连接 USB 后刷新设备。": "Connecting to the phone timed out. Reconnect USB and refresh.",
   "文件内容": "File contents",
   "此位置没有 Spotlight 索引，无法搜索文件内容": "This location isn't indexed by Spotlight, so file contents can't be searched",
-  "搜索语法：大小:>1GB  修改日期:本周  类型:图片  扩展名:pdf  名称:报告  内容:预算": "Search syntax: size:>1GB  datemodified:thisweek  kind:picture  ext:pdf  name:report  content:budget"
+  "搜索语法：大小:>1GB  修改日期:本周  类型:图片  扩展名:pdf  名称:报告  内容:预算": "Search syntax: size:>1GB  datemodified:thisweek  kind:picture  ext:pdf  name:report  content:budget",
+  "用 Keka 解压": "Extract with Keka",
+  "查看压缩包内容": "View archive contents",
+  "已交给 Keka 解压": "Sent to Keka for extraction",
+  "无法用 Keka 打开：{0}": "Couldn't open with Keka: {0}"
 }

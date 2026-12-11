@@ -70,6 +70,8 @@ final class NativeArchiveWindow: NSWindowController, NSWindowDelegate, NSTableVi
     all.target = self; all.action = #selector(selectAllEntries)
     target.addItems(withTitles: [NL("同名文件夹"), NL("当前文件夹"), NL("选择文件夹…")]); target.setAccessibilityLabel(NL("解压位置"))
     extractAll.target = self; extractAll.action = #selector(extractEverything); extractAll.bezelStyle = .rounded
+    // With Keka the whole archive goes to Keka; the location menu applies to selected members.
+    if NativeKeka.isAvailable { extractAll.title = NL("用 Keka 解压") }
     extractSelected.target = self; extractSelected.action = #selector(extractSelection); extractSelected.bezelStyle = .rounded
     let check = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("check")); check.title = ""; check.width = 32; check.minWidth = 32; check.maxWidth = 32
     let name = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name")); name.title = NL("名称"); name.width = 450; name.minWidth = 160
@@ -97,9 +99,10 @@ final class NativeArchiveWindow: NSWindowController, NSWindowDelegate, NSTableVi
     back.frame = NSRect(x: 16, y: 14, width: 30, height: 28)
     location.frame = NSRect(x: 56, y: 17, width: max(0, width - 72), height: 24)
     all.frame = NSRect(x: 18, y: 54, width: 100, height: 28)
-    target.frame = NSRect(x: width - 440, y: 52, width: 174, height: 30)
-    extractSelected.frame = NSRect(x: width - 256, y: 52, width: 118, height: 30)
-    extractAll.frame = NSRect(x: width - 130, y: 52, width: 114, height: 30)
+    let allWidth = max(114, ceil(extractAll.fittingSize.width))
+    extractAll.frame = NSRect(x: width - 16 - allWidth, y: 52, width: allWidth, height: 30)
+    extractSelected.frame = NSRect(x: extractAll.frame.minX - 126, y: 52, width: 118, height: 30)
+    target.frame = NSRect(x: extractSelected.frame.minX - 184, y: 52, width: 174, height: 30)
     scroll.frame = NSRect(x: 16, y: 94, width: max(0, width - 32), height: max(0, height - 138))
     status.frame = NSRect(x: 18, y: height - 32, width: max(0, width - 36), height: 22)
   }
@@ -184,7 +187,14 @@ final class NativeArchiveWindow: NSWindowController, NSWindowDelegate, NSTableVi
       } catch { self?.status.stringValue = error.localizedDescription; self?.setBusy(false) }
     }
   }
-  @objc private func extractEverything() { extract(nil) }
+  @objc private func extractEverything() {
+    guard !busy else { return }
+    let handed = NativeKeka.extract([archive]) { [weak self] error in
+      self?.status.stringValue = error.map { NL("无法用 Keka 打开：{0}", $0.localizedDescription) } ?? NL("已交给 Keka 解压")
+      self?.status.toolTip = self?.status.stringValue
+    }
+    if !handed { extract(nil) }
+  }
   @objc private func extractSelection() {
     let paths = selected.isEmpty ? table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].path : nil } : selected.sorted()
     guard !paths.isEmpty else { return }

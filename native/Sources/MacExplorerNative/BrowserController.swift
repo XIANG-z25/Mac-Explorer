@@ -134,7 +134,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   private weak var renameField: NSTextField?
   private var pendingRename: String?
   var testTrashDirectory: URL?
-  private var message = ""
+  private(set) var message = ""
   private var operationError: String?
   private var needsFullDiskAccess = false
   var cloudDrive: URL? { let url = home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs"); return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true ? url : nil }
@@ -1632,7 +1632,8 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
       rememberServer(address)
       navigate(to: url)
     case .item(let url):
-      if NativeArchives.isArchive(url), let window = view.window {
+      if NativeArchives.isArchive(url), extractWithKeka([url]) {
+      } else if NativeArchives.isArchive(url), let window = view.window {
         NativeArchiveWindow.present(archive: url, parent: window) { [weak self] in self?.acceptExternalResult($0) }
       } else if !NSWorkspace.shared.open(url) {
         throw NativeNetwork.failure("无法打开此项目。")
@@ -1645,6 +1646,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   @objc func openSelected() {
     guard let entry = selectedEntries().first, selectedPaths.count == 1 else { return }
     if entry.isDirectory && !entry.isPackage { navigate(to: entry.url) }
+    else if NativeArchives.isArchive(entry.url), extractWithKeka([entry.url]) {}
     else if NativeArchives.isArchive(entry.url), let window = view.window { NativeArchiveWindow.present(archive: entry.url, parent: window) { [weak self] in self?.acceptExternalResult($0) } }
     else { NSWorkspace.shared.open(entry.url) }
   }
@@ -1801,7 +1803,11 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
       items = [ExplorerMenuItem(title: NL("打开"), icon: "folder", shortcut: shortcutHint("open"), action: { [weak self] in self?.openSelected() }), openWithMenu(chosen.map(\.url))]
       if !first.isDirectory {
         items.append(ExplorerMenuItem(title: NL("使用文本编辑"), icon: "document", enabled: chosen.allSatisfy { !$0.isDirectory }, action: { [weak self] in self?.openAsText(chosen.map(\.url)) }))
-        if NativeArchives.isArchive(first.url) {
+        if NativeArchives.isArchive(first.url), NativeKeka.isAvailable {
+          let archives = chosen.map(\.url).filter(NativeArchives.isArchive)
+          items.append(ExplorerMenuItem(title: NL("用 Keka 解压"), icon: "download", enabled: archives.count == chosen.count, action: { [weak self] in _ = self?.extractWithKeka(archives) }))
+          items.append(ExplorerMenuItem(title: NL("查看压缩包内容"), icon: "archive", enabled: chosen.count == 1, action: { [weak self] in self?.previewArchive(first.url) }))
+        } else if NativeArchives.isArchive(first.url) {
           for (mode, title) in [("choose", NL("解压到…")), ("here", NL("解压到当前目录")), ("folder", NL("解压到“{0}/”", NativeArchives.folderName(first.url)))] {
             items.append(ExplorerMenuItem(title: title, icon: "download", enabled: chosen.count == 1 && !busy, action: { [weak self] in self?.extract(first.url, mode: mode) }))
           }
@@ -2761,6 +2767,19 @@ extension BrowserController {
   private func compressSelection() {
     let urls = selectedEntries().map(\.url); guard !urls.isEmpty, !busy, !viewingTrash else { return }
     runSingle { let output = try NativeArchives.compress(urls); return FileActionChange(source: nil, destination: output, kind: .create) }
+  }
+  /// Keka extracts with its own settings; false when Daily has no Keka.
+  func extractWithKeka(_ archives: [URL]) -> Bool {
+    NativeKeka.extract(archives) { [weak self] error in
+      guard let self, !self.stopped else { return }
+      if let error {
+        self.operationError = NL("无法用 Keka 打开：{0}", error.localizedDescription); self.lastError = self.operationError; self.render()
+      } else { self.message = NL("已交给 Keka 解压"); self.updateStatus() }
+    }
+  }
+  private func previewArchive(_ archive: URL) {
+    guard let window = view.window else { return }
+    NativeArchiveWindow.present(archive: archive, parent: window) { [weak self] in self?.acceptExternalResult($0) }
   }
   private func extract(_ archive: URL, mode: String) {
     guard !busy, let window = view.window else { return }
