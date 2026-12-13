@@ -24,8 +24,18 @@ enum NativeAndroidChecks {
     try check(top.map(NativeAndroidBrowser.title) == "内部存储" && top.flatMap(NativeAndroidBrowser.parent) == nil, "The storage's top level has no phone parent")
     let crumbs = NativeAndroidBrowser.crumbs(for: camera)
     try check(crumbs[0].url == crumbs[1].url && crumbs[1].url == top && crumbs[2].url == dcim, "Each breadcrumb opens its level")
+    let phoneMenu = crumbs[0].menu.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems }
+    try check(phoneMenu?.map(\.name) == ["d"] && phoneMenu?.first?.value == "1-5-18d1-4ee1" && crumbs[1].menu == top && crumbs[2].menu == dcim && crumbs[3].menu == camera,
+      "The phone's chevron lists its storages and each folder's chevron its subfolders")
     let bare = URL(string: "explorer://android")!
-    try check(NativeAndroidBrowser.crumbs(for: bare).map(\.title) == [NL("安卓手机（USB）")] && NativeAndroidBrowser.parent(of: bare) == nil, "The bare phone location has one breadcrumb")
+    try check(NativeAndroidBrowser.crumbs(for: bare).map(\.title) == [NL("安卓手机（USB）")] && NativeAndroidBrowser.crumbs(for: bare)[0].menu == nil && NativeAndroidBrowser.parent(of: bare) == nil,
+      "The bare phone location has one breadcrumb without a chevron")
+    let menuBar = AddressBand()
+    menuBar.SetNavigationState(AddressNavigationState(location: camera, crumbs: crumbs))
+    let choices = [AddressCrumbChoice(title: "Camera & =/%", url: camera, icon: "folder"), AddressCrumbChoice(title: "Screenshots", url: top!, icon: "folder")]
+    let listed = menuBar.breadcrumbBar.crumbMenuItems(choices, next: camera)
+    try check(listed.map(\.title) == ["Camera & =/%", "Screenshots"] && listed.map(\.checked) == [true, nil], "A phone chevron menu lists folders and marks the next level")
+    try check(menuBar.breadcrumbBar.crumbMenuItems([], next: nil).map(\.title) == [NL("没有子文件夹")], "An empty phone chevron menu says there are no subfolders")
 
     // Hosting in Explorer windows.
     let fm = FileManager.default, root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("native-android-" + UUID().uuidString)

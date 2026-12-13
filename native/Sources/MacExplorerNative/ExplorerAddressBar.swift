@@ -5,6 +5,15 @@ import ExplorerCore
 struct AddressCrumb: Equatable {
   let url: URL
   let title: String
+  /// What the crumb's chevron lists through `AddressBand.onCrumbMenu`; nil shows no chevron.
+  var menu: URL? = nil
+}
+
+/// One entry in a virtual crumb's chevron menu.
+struct AddressCrumbChoice {
+  let title: String
+  let url: URL
+  let icon: String
 }
 
 struct AddressNavigationState: Equatable {
@@ -33,6 +42,7 @@ final class AddressBand: NSView {
   var onFileDrop: ((NSDraggingInfo, URL) -> Bool)?
   var onError: ((Error) -> Void)?
   var labelForPath: ((URL) -> String)?
+  var onCrumbMenu: ((URL) async throws -> [AddressCrumbChoice])?
 
   override var isFlipped: Bool { true }
   override var intrinsicContentSize: NSSize { NSSize(width: 300, height: 35) }

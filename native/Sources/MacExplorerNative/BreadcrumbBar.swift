@@ -4,6 +4,7 @@ import ExplorerCore
 struct BreadcrumbBarItemVM: Equatable {
   let Folder: URL
   let title: String
+  var menu: URL? = nil
 }
 
 final class FirstCrumbStackPanelControl: NSView {
@@ -107,7 +108,7 @@ final class BreadcrumbBar: NSView {
       }
       path = urls.map { BreadcrumbBarItemVM(Folder: $0, title: owner?.labelForPath?($0) ?? ($0.path == "/" ? "Macintosh HD" : $0.lastPathComponent)) }
     } else if let crumbs = state.crumbs, !crumbs.isEmpty {
-      path = crumbs.map { BreadcrumbBarItemVM(Folder: $0.url, title: $0.title) }
+      path = crumbs.map { BreadcrumbBarItemVM(Folder: $0.url, title: $0.title, menu: $0.menu) }
     } else {
       path = [BreadcrumbBarItemVM(Folder: location, title: state.title ?? location.absoluteString)]
     }
@@ -135,7 +136,10 @@ final class BreadcrumbBar: NSView {
       button.name.toolTip = item.title
       button.name.onContextMenu = { [weak self] in self?._OnContextMenu($0) }
       button.arrow.setAccessibilityLabel(NL("{0} 的子文件夹", item.title))
-      button.arrow.onPress = { [weak self, weak button] in self?._OnDropDown(item.Folder, anchor: button?.arrow) }
+      button.arrow.onPress = { [weak self, weak button] in
+        if let menu = item.menu, !item.Folder.isFileURL { self?._OnCrumbMenu(menu, index: index, anchor: button?.arrow) }
+        else { self?._OnDropDown(item.Folder, anchor: button?.arrow) }
+      }
       button.arrow.onContextMenu = button.name.onContextMenu
       if item.Folder.isFileURL {
         button.name.onFileDragValidate = { [weak self] info in self?.owner?.onFileDragValidate?(info, item.Folder) ?? [] }
@@ -156,7 +160,7 @@ final class BreadcrumbBar: NSView {
     let rootWidth: CGFloat = 47, overflowWidth: CGFloat = 25, arrowWidth: CGFloat = 18
     let available = max(0, bounds.width - rootWidth)
     let dropdowns = items.enumerated().map { index, item in
-      item.Folder.isFileURL && (index < items.count - 1 || currentContainsSubFolders)
+      item.Folder.isFileURL ? index < items.count - 1 || currentContainsSubFolders : item.menu != nil
     }
     let desired = buttons.enumerated().map { index, button in
       button.name.intrinsicContentSize.width + (dropdowns[index] ? arrowWidth : 0)
@@ -246,6 +250,28 @@ final class BreadcrumbBar: NSView {
         self?.owner?.onError?(error)
       }
     }
+  }
+
+  /// Lists a virtual crumb's chevron menu, such as a phone folder's subfolders.
+  private func _OnCrumbMenu(_ menu: URL, index: Int, anchor: NSView?) {
+    guard let anchor, let list = owner?.onCrumbMenu else { return }
+    CancelDropDownRequest()
+    let next = items.indices.contains(index + 1) ? items[index + 1].Folder : nil
+    dropDown = Task { [weak self, weak anchor] in
+      do {
+        let choices = try await list(menu)
+        guard !Task.isCancelled, let self, let anchor, anchor.window != nil, !anchor.isHiddenOrHasHiddenAncestor else { return }
+        ExplorerMenu.present(self.crumbMenuItems(choices, next: next), below: anchor)
+      } catch {
+        guard !Task.isCancelled else { return }
+        self?.owner?.onError?(error)
+      }
+    }
+  }
+
+  func crumbMenuItems(_ choices: [AddressCrumbChoice], next: URL?) -> [ExplorerMenuItem] {
+    guard !choices.isEmpty else { return [ExplorerMenuItem(title: NL("没有子文件夹"), enabled: false)] }
+    return choices.map { menuItem(name: $0.title, url: $0.url, icon: $0.icon, checked: $0.url == next ? true : nil) }
   }
 
   func dropdownItems(_ folders: [(String, URL)], directory: URL?) -> [ExplorerMenuItem] {

@@ -268,6 +268,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     addressBar.onOpenTab = { [weak self] in self?.openTab(at: $0) }
     addressBar.onAddressDestination = { [weak self] in try self?.openAddressDestination($0) }
     addressBar.labelForPath = { [weak self] in self?.locationLabel($0) ?? $0.lastPathComponent }
+    addressBar.onCrumbMenu = { menu in try await NativeAndroidBrowser.shared.crumbMenu(menu) }
     addressBar.onCopyAddress = { [weak self] location, asItem in
       guard let self else { return }
       let item = NSPasteboardItem()

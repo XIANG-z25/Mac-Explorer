@@ -226,8 +226,16 @@ final class NativeAndroidBrowser: NSObject, NSTableViewDataSource, NSTableViewDe
   private func updateViewMode() {
     detailsButton.active = !gridMode; gridButton.active = gridMode
     scroll.documentView = gridMode ? collection : table
-    scroll.contentView.scroll(to: .zero); scroll.reflectScrolledClipView(scroll.contentView)
+    scrollToTop()
     window?.makeFirstResponder(gridMode ? collection : table)
+  }
+
+  /// The table's pinned header occupies the negative part of the clip coordinates, so the
+  /// list's top is above zero; scrolling to zero would hide the first row under the header.
+  private func scrollToTop() {
+    if !gridMode { scroll.layoutSubtreeIfNeeded() }
+    let top = gridMode ? 0 : -(table.headerView?.frame.height ?? 0)
+    scroll.contentView.scroll(to: NSPoint(x: 0, y: top)); scroll.reflectScrolledClipView(scroll.contentView)
   }
 
   // MARK: Devices
@@ -544,7 +552,7 @@ final class NativeAndroidBrowser: NSObject, NSTableViewDataSource, NSTableViewDe
       if gridMode { collection.scrollToItems(at: [IndexPath(item: row, section: 0)], scrollPosition: .centeredVertically) }
       else { table.scrollRowToVisible(row) }
     } else if resetScroll {
-      scroll.contentView.scroll(to: .zero); scroll.reflectScrolledClipView(scroll.contentView)
+      scrollToTop()
     }
     if !rows.isEmpty { showMessage("") }
     else if loading { showMessage(NL("正在读取…")) }
@@ -1068,10 +1076,34 @@ final class NativeAndroidBrowser: NSObject, NSTableViewDataSource, NSTableViewDe
     func at(_ depth: Int) -> URL {
       Self.url(device: address.device, deviceName: address.deviceName, storage: address.storage, storageName: address.storageName, path: Array(address.path.prefix(depth)))
     }
-    var crumbs = [AddressCrumb(url: at(0), title: address.deviceName ?? NL("安卓手机（USB）"))]
-    if let name = address.storageName { crumbs.append(AddressCrumb(url: at(0), title: name)) }
-    for (index, crumb) in address.path.enumerated() { crumbs.append(AddressCrumb(url: at(index + 1), title: crumb.name)) }
+    var phone = URLComponents()
+    phone.scheme = "explorer"; phone.host = "android"
+    phone.percentEncodedQueryItems = [URLQueryItem(name: "d", value: address.device.addingPercentEncoding(withAllowedCharacters: unreserved) ?? "")]
+    var crumbs = [AddressCrumb(url: at(0), title: address.deviceName ?? NL("安卓手机（USB）"), menu: phone.url)]
+    if let name = address.storageName { crumbs.append(AddressCrumb(url: at(0), title: name, menu: at(0))) }
+    for (index, crumb) in address.path.enumerated() { crumbs.append(AddressCrumb(url: at(index + 1), title: crumb.name, menu: at(index + 1))) }
     return crumbs
+  }
+
+  /// What a phone breadcrumb's chevron lists: the phone's storages, or a folder's subfolders.
+  func crumbMenu(_ menu: URL) async throws -> [AddressCrumbChoice] {
+    guard let session, URLComponents(url: menu, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "d" })?.value == session.device else { return [] }
+    guard let address = Self.address(menu) else {
+      return storages.map {
+        AddressCrumbChoice(title: $0.name, url: Self.url(device: session.device, deviceName: phoneNames[session.device], storage: $0.id, storageName: $0.name, path: []), icon: "drive")
+      }
+    }
+    guard storages.contains(where: { $0.id == address.storage }) else { return [] }
+    let location = Location(device: session.device, storage: address.storage, path: address.path), key = key(for: location)
+    var items = cache.snapshot(for: key)?.items
+    if items == nil {
+      let listing = try await session.list(storage: location.storage, parent: location.parent)
+      if listing.complete, self.session === session { cache.insert(listing.items, for: key) }
+      items = listing.items
+    }
+    return (items ?? []).filter(\.directory).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }.map {
+      AddressCrumbChoice(title: $0.name, url: url(for: Location(device: location.device, storage: location.storage, path: location.path + [Crumb(id: $0.id, name: $0.name)])), icon: "folder")
+    }
   }
 
   static func parent(of url: URL) -> URL? {
