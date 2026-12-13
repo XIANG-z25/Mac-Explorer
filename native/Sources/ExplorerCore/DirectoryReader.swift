@@ -45,25 +45,36 @@ public enum DirectoryReader {
       includingPropertiesForKeys: Array(resourceKeys),
       options: []
     )
-    var entries: [FileEntry] = []
-    entries.reserveCapacity(urls.count)
     // Availability comes from lstat flags, which never download online-only files.
     let cloud = CloudItems.isCloudPath(resolvedDirectory.path)
-    var skippedCount = 0
-
-    for url in urls {
+    // Reading the prefetched values back costs several microseconds per item, so large
+    // folders build entries on all cores. Batches keep cancellation prompt; order is kept.
+    var built = [FileEntry?](repeating: nil, count: urls.count)
+    let batch = 4_096, chunk = 256
+    var start = 0
+    while start < urls.count {
       try Task.checkCancellation()
-      do {
-        guard let entry = try makeEntry(url, displayParent: directory, cloud: cloud, manager: manager) else {
-          skippedCount += 1
-          continue
+      let end = min(urls.count, start + batch)
+      let chunks = (end - start + chunk - 1) / chunk
+      let first = start
+      built.withUnsafeMutableBufferPointer { storage in
+        // Each chunk writes only its own positions.
+        let results = storage
+        let fill = { (index: Int) in
+          let lower = first + index * chunk
+          for position in lower..<min(end, lower + chunk) {
+            results[position] = try? makeEntry(urls[position], displayParent: directory, cloud: cloud, manager: manager)
+          }
         }
-        entries.append(entry)
-      } catch {
-        skippedCount += 1
+        if chunks == 1 { fill(0) } else { DispatchQueue.concurrentPerform(iterations: chunks, execute: fill) }
       }
+      start = end
     }
     try Task.checkCancellation()
+    var entries: [FileEntry] = []
+    entries.reserveCapacity(urls.count)
+    for entry in built { if let entry { entries.append(entry) } }
+    let skippedCount = urls.count - entries.count
 
     return DirectorySnapshot(
       directory: directory,

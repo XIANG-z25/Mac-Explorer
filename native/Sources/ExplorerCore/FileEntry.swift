@@ -16,7 +16,8 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
   public var cloud: CloudItemState? = nil
   public let isHidden: Bool
 
-  public var id: String { url.path }
+  /// The path, computed once: sorting, grouping and selection look it up per row.
+  public let id: String
 
   public var kind: String {
     if isSymbolicLink {
@@ -24,8 +25,25 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     }
     if isDirectory { return isPackage ? NL("应用程序") : NL("文件夹") }
     let fileExtension = url.pathExtension
-    let names = ["pdf": NL("PDF 文档"), "txt": NL("文本文档"), "md": NL("Markdown 文档"), "png": NL("PNG 图像"), "jpg": NL("JPEG 图像"), "jpeg": NL("JPEG 图像"), "heic": NL("HEIC 图像"), "zip": NL("ZIP 压缩文件"), "dmg": NL("磁盘映像"), "mp4": NL("MP4 视频"), "mov": NL("QuickTime 视频"), "mp3": NL("MP3 音频"), "docx": NL("Word 文档"), "xlsx": NL("Excel 工作簿"), "pptx": NL("PowerPoint 演示文稿")]
-    return names[fileExtension.lowercased()] ?? (fileExtension.isEmpty ? NL("文件") : NL("{0} 文件", fileExtension.uppercased()))
+    // Translate only the matching name; the Kind column and sort ask for every row.
+    switch fileExtension.lowercased() {
+    case "pdf": return NL("PDF 文档")
+    case "txt": return NL("文本文档")
+    case "md": return NL("Markdown 文档")
+    case "png": return NL("PNG 图像")
+    case "jpg", "jpeg": return NL("JPEG 图像")
+    case "heic": return NL("HEIC 图像")
+    case "zip": return NL("ZIP 压缩文件")
+    case "dmg": return NL("磁盘映像")
+    case "mp4": return NL("MP4 视频")
+    case "mov": return NL("QuickTime 视频")
+    case "mp3": return NL("MP3 音频")
+    case "docx": return NL("Word 文档")
+    case "xlsx": return NL("Excel 工作簿")
+    case "pptx": return NL("PowerPoint 演示文稿")
+    case "": return NL("文件")
+    default: return NL("{0} 文件", fileExtension.uppercased())
+    }
   }
 
   public init(
@@ -42,6 +60,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     added: Date? = nil
   ) {
     self.url = url
+    self.id = url.path
     self.name = name
     self.isDirectory = isDirectory
     self.isSymbolicLink = isSymbolicLink

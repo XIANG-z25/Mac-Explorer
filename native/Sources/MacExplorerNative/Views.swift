@@ -1,6 +1,7 @@
 import AppKit
 import ExplorerCore
 import QuartzCore
+import UniformTypeIdentifiers
 
 enum ExplorerFocus { static var keyboardVisible = false }
 
@@ -475,11 +476,23 @@ final class IconLoader {
   private var inFlight = 0
   private(set) var loads = 0
   var isIdle: Bool { queue.isEmpty && !scheduled && inFlight == 0 }
+  /// Default applications by path. A Launch Services query costs about 0.1 ms on the
+  /// main thread for every configured row; the answers are kept until the window
+  /// regains focus or the user refreshes, which is when a changed default can appear.
+  private var applications: [String: String] = [:]
   init() { cache.countLimit = 512 }
-  func clear() { cache.removeAllObjects() }
-  func request(_ entry: FileEntry, pixels: Int, completion: @escaping (NSImage) -> Void) -> () -> Void {
+  func clear() { cache.removeAllObjects(); applications.removeAll() }
+  func forgetApplications() { applications.removeAll() }
+  private func application(for path: String) -> String {
+    if let known = applications[path] { return known }
     // A retained file URL can keep its previous Launch Services binding cached.
-    let application = NSWorkspace.shared.urlForApplication(toOpen: URL(fileURLWithPath: entry.url.path))?.path ?? ""
+    let application = NSWorkspace.shared.urlForApplication(toOpen: URL(fileURLWithPath: path))?.path ?? ""
+    if applications.count >= 20_000 { applications.removeAll() }
+    applications[path] = application
+    return application
+  }
+  func request(_ entry: FileEntry, pixels: Int, completion: @escaping (NSImage) -> Void) -> () -> Void {
+    let application = application(for: entry.url.path)
     // Online-only cloud files get a type icon; their thumbnail appears once downloaded.
     let cloud = entry.cloud.map { $0 == .local ? "" : "|" + $0.rawValue } ?? ""
     let key = "\(entry.url.path)|\(entry.modified?.timeIntervalSince1970 ?? 0)|\(pixels)|\(application)\(cloud)"
@@ -499,7 +512,9 @@ final class IconLoader {
         self.inFlight += 1; self.loads += 1
         self.service.request(path: source.0, pixels: source.1) { [weak self] result in
           guard let self else { return }
-          let image = result ?? NSWorkspace.shared.icon(forFile: source.0)
+          // The worker failed or stopped answering, possibly on an unresponsive network
+          // share; a type icon needs no file access on the main thread.
+          let image = result ?? NSWorkspace.shared.icon(for: UTType(filenameExtension: (source.0 as NSString).pathExtension) ?? .data)
           self.cache.setObject(image, forKey: key as NSString)
           let callbacks = self.pending.removeValue(forKey: key) ?? []
           self.inFlight -= 1; callbacks.forEach { $0.1(image) }; self.schedule()

@@ -15,6 +15,7 @@ import ExplorerCore
       checks += try await NativeRefreshChecks.run()
       checks += try await NativeExternalOpenChecks.run()
       checks += try await NativeKekaChecks.run()
+      checks += try await NativeSoakChecks.run()
       precondition(!NSApp.windows.contains { $0.isVisible }, "Headless checks displayed a window")
       try JSONSerialization.data(withJSONObject: ["passed": true, "checks": checks], options: [.prettyPrinted]).write(to: URL(fileURLWithPath: CommandLine.arguments[2]).appendingPathComponent("report.json"))
     } catch { fputs("NavigationUIChecks FAILED: \(error)\n", stderr); exit(1) }

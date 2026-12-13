@@ -117,7 +117,9 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   private var searchActive = false
   private var searchFilters = FileSearchFilters()
   private static let filesType = NSPasteboard.PasteboardType("electron application/osclipboard;format=\"local.macexplorer.files\"")
-  private var clipboard: [URL] = []
+  private var clipboard: [URL] = [] { didSet { clipboardPaths = Set(clipboard.map(\.path)) } }
+  /// Rows look up cut items while scrolling; a set avoids scanning the clipboard per row.
+  private var clipboardPaths: Set<String> = []
   private var isCut = false
   private var clipboardChange = -1
   private var shortcutOverrides: [String: String] = [:]
@@ -1053,6 +1055,8 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   }
   private func refreshVisibleIcons() {
     guard !stopped, !loading else { return }
+    // A default application changed elsewhere shows once the window is active again.
+    IconLoader.shared.forgetApplications()
     if mode == .details {
       guard let column = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == "name" }) else { return }
       let rows = table.rows(in: table.visibleRect)
@@ -1518,7 +1522,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     if id.rawValue == "name" {
       let cell = (table.makeView(withIdentifier: id, owner: self) as? NameCell) ?? NameCell(); cell.identifier = id; cell.configure(entry, name: displayName(entry)); cell.checkboxes = checkboxes
       cell.checkbox.state = fileNode(at: row).map(selectionManager.IsSelected) == true ? .on : .off; cell.checkbox.changed = { [weak self] in self?.toggleSelection(at: row, selected: $0) }
-      cell.alphaValue = isCut && clipboard.contains(entry.url) ? 0.44 : entry.isHidden ? 0.6 : 1; return cell
+      cell.alphaValue = isCut && clipboardPaths.contains(entry.id) ? 0.44 : entry.isHidden ? 0.6 : 1; return cell
     }
     if id == Self.statusColumnID {
       let cell = (table.makeView(withIdentifier: id, owner: self) as? CloudStatusCell) ?? CloudStatusCell(); cell.identifier = id; cell.configure(entry.cloud); return cell
