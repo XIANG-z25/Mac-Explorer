@@ -1,12 +1,33 @@
 #!/usr/bin/env python3
-"""Build a separate, ad-hoc-signed development app; never install it."""
+"""Build a separate development app; never install it.
+
+Prototype and validation builds are ad-hoc signed. Daily (--personal) builds are
+signed with the local self-signed identity below when the login keychain has it,
+so the designated requirement stays identifier + certificate across rebuilds and
+macOS keeps privacy grants such as Full Disk Access.
+"""
 import argparse
 import pathlib
 import platform
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
+
+PERSONAL_SIGNING_IDENTITY = "Mac Explorer Daily Local Signing"
+
+
+def personal_signing_identity():
+    """Return the SHA-1 of the Daily signing identity, or None when it is missing."""
+    listing = subprocess.run(["/usr/bin/security", "find-identity", "-p", "codesigning"], capture_output=True, text=True)
+    # Self-signed identities are listed as CSSMERR_TP_NOT_TRUSTED; codesign can still use them.
+    hashes = {match.group(1) for match in re.finditer(r'^\s*\d+\)\s+([0-9A-F]{40})\s+"(.*)"', listing.stdout, re.MULTILINE)
+              if match.group(2) == PERSONAL_SIGNING_IDENTITY}
+    if len(hashes) > 1:
+        raise SystemExit(f'Several "{PERSONAL_SIGNING_IDENTITY}" identities are in the keychain; keep one so the signature stays stable.')
+    return hashes.pop() if hashes else None
+
 
 parser = argparse.ArgumentParser()
 profile = parser.add_mutually_exclusive_group()
@@ -14,6 +35,24 @@ profile.add_argument("--validation", action="store_true", help="Build a separate
 profile.add_argument("--personal", action="store_true", help="Keep the installed personal bundle identity and preferences, without Daily mode")
 args = parser.parse_args()
 root = pathlib.Path(__file__).resolve().parents[1]
+identity = personal_signing_identity() if args.personal else None
+signing_note = (f'Signed with "{PERSONAL_SIGNING_IDENTITY}" ({identity}).' if identity else
+                f'Warning: "{PERSONAL_SIGNING_IDENTITY}" was not found in the keychain; this Daily build is ad-hoc signed, '
+                'so macOS will drop Full Disk Access and other privacy grants when it is installed.' if args.personal else None)
+
+
+def sign(path):
+    command = ["codesign", "--force", "--sign", identity or "-"] + (["--timestamp=none"] if identity else []) + [str(path)]
+    try:
+        subprocess.run(command, check=True)
+    except subprocess.CalledProcessError:
+        if identity:
+            raise SystemExit(f'codesign could not use "{PERSONAL_SIGNING_IDENTITY}". Unlock the login keychain and allow codesign to use its key, then rebuild.')
+        raise
+
+
+if signing_note:
+    print(signing_note, file=sys.stderr)
 subprocess.run(["swift", "build", "--package-path", str(root), "-c", "release"] + (["-Xswiftc", "-DEXPLORER_DELETION_TESTS"] if args.validation else []), check=True)
 bin_dir = pathlib.Path(subprocess.check_output(
     ["swift", "build", "--package-path", str(root), "-c", "release", "--show-bin-path"], text=True
@@ -35,7 +74,7 @@ helpers = contents / "Helpers"
 helpers.mkdir(exist_ok=True)
 archive_helper = helpers / "archive-reader"
 subprocess.run(["xcrun", "clang", "-target", f"{platform.machine()}-apple-macos13.0", "-O2", "-Wall", "-Wextra", str(root / "Helpers" / "ArchiveReader.c"), "-larchive.2", "-liconv", "-o", str(archive_helper)], check=True)
-subprocess.run(["codesign", "--force", "--sign", "-", str(archive_helper)], check=True)
+sign(archive_helper)
 
 shutil.copy2(root / "Vendor" / "libsmb2" / "LICENCE-LGPL-2.1.txt", contents / "Resources" / "libsmb2-LICENSE.txt")
 shutil.copy2(root / "Vendor" / "libsmb2" / "COPYING", contents / "Resources" / "libsmb2-COPYING.txt")
@@ -49,7 +88,7 @@ icon_source = root.parent / "electron" / "native" / "FileIcon.swift"
 icon_binary = contents / "Resources" / "file-icon"
 if not icon_binary.exists() or icon_binary.stat().st_mtime < icon_source.stat().st_mtime:
     subprocess.run(["xcrun", "swiftc", "-O", "-target", f"{platform.machine()}-apple-macos13.0", str(icon_source), "-o", str(icon_binary)], check=True)
-subprocess.run(["codesign", "--force", "--sign", "-", str(icon_binary)], check=True)
+sign(icon_binary)
 info = {
     "CFBundleExecutable": "MacExplorerNative",
     "CFBundleIdentifier": "local.macexplorer.native-validation" if args.validation else "local.zx.macexplorer.daily" if args.personal else "local.macexplorer.native-prototype",
@@ -77,8 +116,10 @@ info = {
 if args.personal:
     info["ExplorerPersonalBuild"] = True
     info["NSUSBAlwaysUsageDescription"] = "通过 USB 读取已授权安卓手机中的文件。"
-    subprocess.run([sys.executable, str(root / "scripts/build-android.py"), "--app", str(app)], check=True)
+    subprocess.run([sys.executable, str(root / "scripts/build-android.py"), "--app", str(app), "--identity", identity or "-"], check=True)
 with (contents / "Info.plist").open("wb") as output:
     plistlib.dump(info, output)
-subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
+sign(app)
+if signing_note:
+    print(signing_note, file=sys.stderr)
 print(app)

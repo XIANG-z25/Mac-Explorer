@@ -93,7 +93,7 @@ final class BreadcrumbBar: NSView {
 
   func SetNavigationState(_ state: AddressNavigationState) {
     let location = state.location
-    let icon = location.isFileURL ? "computer" : location.host ?? "computer"
+    let icon = location.isFileURL || location.host == "android" ? "computer" : location.host ?? "computer"
     if firstCrumb.icon.iconName != icon { firstCrumb.icon.iconName = icon }
     firstCrumb.icon.iconColor = ExplorerPalette.place(icon)
     firstCrumb.setAccessibilityLabel(NL("此电脑"))
@@ -106,6 +106,8 @@ final class BreadcrumbBar: NSView {
         urls.append(urls[urls.count - 1].appendingPathComponent(part, isDirectory: true))
       }
       path = urls.map { BreadcrumbBarItemVM(Folder: $0, title: owner?.labelForPath?($0) ?? ($0.path == "/" ? "Macintosh HD" : $0.lastPathComponent)) }
+    } else if let crumbs = state.crumbs, !crumbs.isEmpty {
+      path = crumbs.map { BreadcrumbBarItemVM(Folder: $0.url, title: $0.title) }
     } else {
       path = [BreadcrumbBarItemVM(Folder: location, title: state.title ?? location.absoluteString)]
     }

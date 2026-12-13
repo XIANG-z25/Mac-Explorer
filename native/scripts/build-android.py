@@ -11,6 +11,7 @@ import tarfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--app', type=pathlib.Path, required=True)
+parser.add_argument('--identity', default='-', help='Code-signing identity for the helper and libraries (default: ad-hoc)')
 args = parser.parse_args()
 root = pathlib.Path(__file__).resolve().parents[1]
 work = root / 'output/android-deps'
@@ -67,9 +68,10 @@ subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-O2', '-Wall', '-Wextra', '-mma
                 '-L' + str(prefix / 'lib'), '-lmtp', '-framework', 'Foundation',
                 '-Wl,-rpath,@executable_path/../Frameworks', '-o', str(helper)], check=True)
 subprocess.run(['install_name_tool', '-change', str(prefix / 'lib/libmtp.9.dylib'), '@rpath/libmtp.9.dylib', str(helper)], check=True)
+signing = ['codesign', '--force', '--sign', args.identity] + ([] if args.identity == '-' else ['--timestamp=none'])
 for name in libraries:
-    subprocess.run(['codesign', '--force', '--sign', '-', str(frameworks / name)], check=True)
-subprocess.run(['codesign', '--force', '--sign', '-', str(helper)], check=True)
+    subprocess.run(signing + [str(frameworks / name)], check=True)
+subprocess.run(signing + [str(helper)], check=True)
 schema = json.loads(subprocess.check_output([str(helper), '--check-format'], timeout=10))
 if schema[0]['directory'] is not True or schema[1]['directory'] is not False:
     raise SystemExit('Android helper must encode directory flags as JSON booleans')

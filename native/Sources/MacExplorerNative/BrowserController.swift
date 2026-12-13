@@ -178,6 +178,13 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   let content = FilePaneSurface()
   var fileScroll: NSScrollView { content.scroll }
   lazy var specialView = ExplorerSpecialView(defaults: defaults)
+  /// Hosts the shared phone browser at explorer://android locations.
+  let androidContainer = SurfaceView()
+  private let androidPlaceholder = NSTextField(labelWithString: "")
+  private(set) var showsAndroid = false
+  private var lastShownAndroid: URL?
+  /// A location the phone browser itself just moved to, so showing it does not reload.
+  private var androidEcho: URL?
   let addressBar = AddressBand(), searchBox = ExplorerSearchBox()
   var search: NSTextField { searchBox.field }
   let status = label("", size: 12, color: ExplorerPalette.secondary)
@@ -281,6 +288,10 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
       [tabsBar, navigationBar, commandBar, sidebar, pane, footer].forEach { $0.isHidden = true }
     }
     content.addSubview(specialView); specialView.isHidden = true
+    content.addSubview(androidContainer); androidContainer.isHidden = true
+    androidPlaceholder.stringValue = NL("安卓手机正在另一个窗口中显示")
+    androidPlaceholder.textColor = ExplorerPalette.secondary; androidPlaceholder.alignment = .center
+    androidPlaceholder.autoresizingMask = [.width, .minYMargin, .maxYMargin]; androidContainer.addSubview(androidPlaceholder)
     specialView.onNavigate = { [weak self] in self?.navigate(to: $0) }
     specialView.onVolumesChanged = { [weak self] in self?.refreshProviderCloudDrives(force: true); self?.refreshSidebarVolumes() }
     specialView.onConnected = { [weak self] address in self?.rememberServer(address) }
@@ -325,6 +336,8 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     groupingTimer?.tolerance = 10
     focusObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
       guard let self, note.object as? NSWindow === self.view.window else { return }
+      // Take the phone browser back from another window that showed it meanwhile.
+      if self.showsAndroid, !NativeAndroidBrowser.shared.owns(self) { self.reload() }
       self.refreshMountedDrives()
       self.refreshVisibleIcons()
       if !self.automaticRefreshBlocked { self.refreshVCS(force: true) }
@@ -556,6 +569,8 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     previewButton.frame = NSRect(x: width - (width <= 900 ? 47 : 90), y: commandY, width: width <= 900 ? 35 : 73, height: commandButtonHeight)
     previewButton.title = width <= 900 ? "" : NL("预览")
     specialView.frame = content.bounds; loadingView.frame = content.bounds
+    androidContainer.frame = content.bounds
+    androidPlaceholder.frame = NSRect(x: 20, y: max(0, content.bounds.height / 3), width: max(0, content.bounds.width - 40), height: 24)
     content.layoutViewport(filesVisible: !fileScroll.isHidden && specialView.isHidden && !entries.isEmpty) {
       if mode == .details {
         layoutDetailColumns(windowWidth: width)
@@ -673,6 +688,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     view.needsLayout = true
   }
   func locationLabel(_ url: URL) -> String {
+    if NativeAndroidBrowser.isLocation(url) { return NativeAndroidBrowser.title(of: url) }
     if url.scheme == "explorer" { return ["computer": NL("此电脑"), "airdrop": NL("隔空投送"), "network": NL("网络"), "trash": NL("回收站")][url.host ?? ""] ?? NL("此电脑") }
     if url == cloudDrive { return "iCloud Drive" }
     if let drive = providerCloudDrives.first(where: { $0.url == url.standardizedFileURL || $0.sourceURLs.contains(url.standardizedFileURL) }) { return drive.name }
@@ -976,7 +992,6 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   }
 
   func navigate(to url: URL, addHistory: Bool = true) {
-    if url.absoluteString == "explorer://android" { NativeAndroidWindow.present(); return }
     if let desktop { desktop.openFolder(url); return }
     let target = url.standardizedFileURL
     let source = directory
@@ -1010,6 +1025,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     vcsStatus = nil; vcsGeneration += 1; vcsTask?.cancel(); vcsPendingRefresh = nil
     cloudGeneration += 1; cloudTask?.cancel(); cloudPoll?.cancel(); cloudPoll = nil
     let token = generation, target = directory
+    if !NativeAndroidBrowser.isLocation(target) { releaseAndroid() }
     readOnlyVolume = NativeVolumes.isReadOnly(target)
     let keepContents = !loadingWithoutContents && (target.isFileURL || viewingTrash) && snapshot.map { sameLocation($0.directory, target) } == true
     if !keepContents { cloudStates = [:]; cloudAwaiting = [:] }
@@ -1017,10 +1033,11 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     loadingReplacesContents = !keepContents
     if !keepContents { snapshot = nil; entries = [] }
     addressBar.homeDirectory = home
-    addressBar.SetNavigationState(AddressNavigationState(location: target, title: target.isFileURL ? nil : locationLabel(target), tab: tabs[activeTab].id))
+    addressBar.SetNavigationState(AddressNavigationState(location: target, title: target.isFileURL ? nil : locationLabel(target), tab: tabs[activeTab].id,
+      crumbs: NativeAndroidBrowser.isLocation(target) ? NativeAndroidBrowser.crumbs(for: target) : nil))
     addressBar.showHidden = showHidden; search.placeholderString = NL("在{0}中搜索", locationLabel(target)); search.isEnabled = target.host != "airdrop"; searchBox.update()
     backButton.isEnabled = tabs[activeTab].index > 0; forwardButton.isEnabled = tabs[activeTab].index + 1 < tabs[activeTab].history.count; upButton.isEnabled = target.path != "/"
-    rebuildTabs(); for (url, row) in sidebarRows { row.selected = url == target }
+    rebuildTabs(); for (url, row) in sidebarRows { row.selected = url == target || (NativeAndroidBrowser.isLocation(url) && NativeAndroidBrowser.isLocation(target)) }
     if keepContents { updateStatus() } else { render() }
     if target.absoluteString == "explorer://trash" || viewingTrash {
       let store = trashStore
@@ -1033,7 +1050,9 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     }
     if target.scheme == "explorer" {
       loading = false; upButton.isEnabled = false; snapshot = DirectorySnapshot(directory: target, entries: [], skippedCount: 0, elapsedMilliseconds: 0)
-      specialView.show(target.host ?? "computer"); render(); restoreLocationState(); return
+      if NativeAndroidBrowser.isLocation(target) { upButton.isEnabled = NativeAndroidBrowser.parent(of: target) != nil; showAndroid(target) }
+      else { specialView.show(target.host ?? "computer") }
+      render(); restoreLocationState(); return
     }
     let task = Task.detached(priority: .userInitiated) { try DirectoryReader.read(target) }; loadTask = task
     Task { @MainActor [weak self] in
@@ -1104,6 +1123,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   }
   func stopObserving() {
     guard !stopped else { return }; stopped = true; generation += 1; queryGeneration += 1
+    releaseAndroid()
     selectionManager.endTracking()
     addressBar.RevertEditChanges()
     directoryWatcher.stop(); automaticRead?.cancel(); reconnectTask?.cancel(); reconnectTask = nil; refreshWork?.cancel(); refreshWork = nil
@@ -1189,7 +1209,8 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     syncingSelection = false
     emptyLabel.stringValue = lastError == nil ? (search.stringValue.isEmpty ? NL("此文件夹为空") : NL("没有匹配的项目")) : NL("无法显示此位置")
     let special = directory.scheme == "explorer" && !viewingTrash
-    specialView.isHidden = !special
+    let android = NativeAndroidBrowser.isLocation(directory)
+    specialView.isHidden = !special || android; androidContainer.isHidden = !android
     let empty = !loading && entries.isEmpty && !special
     emptyLabel.isHidden = !empty; emptyIcon.isHidden = !empty
     emptyIcon.image = desktop != nil ? nil : search.stringValue.isEmpty ? ExplorerIcons.folder(size: 68) : ExplorerIcons.image("search", size: 42, color: ExplorerPalette.secondary)
@@ -1281,7 +1302,8 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   }
   private func restoreView(_ url: URL, touch: Bool = false) {
     if desktop != nil { mode = .icons; iconSize = 64; paneMode = ""; configureCollectionLayout(); return }
-    guard url.isFileURL || url.scheme == "explorer" else { return }
+    // Phone folders keep the phone browser's own view settings.
+    guard url.isFileURL || (url.scheme == "explorer" && !NativeAndroidBrowser.isLocation(url)) else { return }
     let key = url.isFileURL ? url.path : url.absoluteString
     savedFolderViews = defaults.dictionary(forKey: "folderViews") as? [String: [String: Any]] ?? [:]
     if touch, var saved = savedFolderViews[key] {
@@ -1562,7 +1584,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     guard let node = fileNode(at: row) else { return }
     selectionManager.SelectionChange(.set(node, selected), affected: IndexSet(integer: row))
   }
-  func controlTextDidChange(_ obj: Notification) { guard (obj.object as? NSTextField) === search else { return }; searchBox.update(); if !directory.isFileURL { specialView.filter(search.stringValue); return }; if search.stringValue.isEmpty { if searchActive { searchActive = false; reload() } else { recompute() } } }
+  func controlTextDidChange(_ obj: Notification) { guard (obj.object as? NSTextField) === search else { return }; searchBox.update(); if NativeAndroidBrowser.isLocation(directory) { NativeAndroidBrowser.shared.setFilter(search.stringValue); return }; if !directory.isFileURL { specialView.filter(search.stringValue); return }; if search.stringValue.isEmpty { if searchActive { searchActive = false; reload() } else { recompute() } } }
 
   var canDetachTab: Bool {
     !stopped && !busy && renamingEntry == nil && view.window.map { !ExplorerDialogs.isPresenting(in: $0) && $0.attachedSheet == nil } == true
@@ -1582,7 +1604,6 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     tabs = [tab]; activeTab = 0; prepareLocationState(tab.locationStates[tab.index] ?? BrowserLocationState()); restoreView(tab.directory, touch: true)
   }
   func openTab(at url: URL) {
-    if url.absoluteString == "explorer://android" { NativeAndroidWindow.present(); return }
     if let desktop { desktop.openFolder(url); return }
     rememberLocationState()
     insertTab(BrowserTab(history: [url]), at: tabs.count)
@@ -1625,7 +1646,10 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   }
   @objc func back() { travelHistory(-1) }
   @objc func forward() { travelHistory(1) }
-  @objc func up() { navigate(to: directory.deletingLastPathComponent()) }
+  @objc func up() {
+    if NativeAndroidBrowser.isLocation(directory) { if let parent = NativeAndroidBrowser.parent(of: directory) { navigate(to: parent) }; return }
+    navigate(to: directory.deletingLastPathComponent())
+  }
   @objc func focusAddress() { if let desktop { desktop.openFolder(directory); return }; addressBar._SetFocusAndEditMode() }
   @objc func focusSearch() { if let desktop { desktop.openFolder(directory); return }; view.window?.makeFirstResponder(search); search.selectText(nil) }
   private func openAddressDestination(_ destination: AddressDestination) throws {
@@ -1664,6 +1688,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> QLPreviewItem! { previewURLs[index] }
 
   private func performSearch() {
+    if NativeAndroidBrowser.isLocation(directory) { NativeAndroidBrowser.shared.setFilter(search.stringValue); return }
     if !directory.isFileURL { specialView.filter(search.stringValue); return }
     let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !query.isEmpty || !searchFilters.isDefault else { searchActive = false; reload(); return }
@@ -2362,6 +2387,20 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
       self?.reconnectTask = nil
     }
   }
+  /// Hosts the shared phone browser here and shows `target`. Showing the location already
+  /// shown is a refresh, unless the browser itself just moved there.
+  private func showAndroid(_ target: URL) {
+    let browser = NativeAndroidBrowser.shared
+    let force = androidEcho != target && lastShownAndroid == target && browser.owns(self)
+    androidEcho = nil; lastShownAndroid = target; showsAndroid = true
+    browser.attach(to: androidContainer, owner: self)
+    browser.show(target, force: force)
+  }
+  private func releaseAndroid() {
+    guard showsAndroid else { return }
+    showsAndroid = false; lastShownAndroid = nil; androidEcho = nil
+    NativeAndroidBrowser.shared.release(self)
+  }
   private func ejectVolume(_ url: URL) {
     guard !busy, !stopped, ejectingVolumes.insert(url.path).inserted else { return }
     updateStatus()
@@ -2558,7 +2597,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   private func dropOperation(_ info: NSDraggingInfo, target: URL, fromTab: Bool = false) -> NSDragOperation {
     guard !busy, fromTab || writable, target.isFileURL,
           target.path != home.appendingPathComponent(".Trash").path, !target.path.hasPrefix(home.appendingPathComponent(".Trash").path + "/"), !target.pathComponents.contains(".Trashes") else { return [] }
-    if ArchiveDrag.source(of: info) != nil || NativeAndroidWindow.drag(of: info) != nil { return .copy }
+    if ArchiveDrag.source(of: info) != nil || NativeAndroidBrowser.drag(of: info) != nil { return .copy }
     guard
           let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty,
           !urls.contains(where: { $0.standardizedFileURL.path == target.standardizedFileURL.path }) else { return [] }
@@ -2613,7 +2652,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
       }
       return true
     }
-    if let drag = NativeAndroidWindow.drag(of: info) {
+    if let drag = NativeAndroidBrowser.drag(of: info) {
       // Saved by the phone window, which shows the progress; this folder refreshes itself.
       drag.save(to: target)
       return true
@@ -2953,4 +2992,23 @@ extension BrowserController {
       self.updateStatus(); self.refreshCloudStatus()
     }
   }
+}
+
+extension BrowserController: AndroidBrowserOwner {
+  func androidBrowser(navigatedTo url: URL, replace: Bool) {
+    guard showsAndroid, NativeAndroidBrowser.isLocation(directory), !stopped else { return }
+    if replace {
+      // The phone's actual location replaces a bare or stale one without a history entry.
+      tabs[activeTab].history[tabs[activeTab].index] = url
+      lastShownAndroid = url
+      addressBar.SetNavigationState(AddressNavigationState(location: url, title: locationLabel(url), tab: tabs[activeTab].id, crumbs: NativeAndroidBrowser.crumbs(for: url)))
+      search.placeholderString = NL("在{0}中搜索", locationLabel(url)); searchBox.update()
+      upButton.isEnabled = NativeAndroidBrowser.parent(of: url) != nil
+      rebuildTabs()
+    } else {
+      androidEcho = url
+      navigate(to: url)
+    }
+  }
+  func androidBrowserGoBack() { back() }
 }

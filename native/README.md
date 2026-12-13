@@ -26,7 +26,7 @@ python3 -I native/scripts/build.py --validation
 open 'native/output/validation/Mac Explorer.app'
 ```
 
-Daily 构建使用 `local.zx.macexplorer.daily`，版本由 `scripts/build.py --personal` 的配置决定。普通构建 Bundle ID 为 `local.macexplorer.native-prototype`；测试构建为 `local.macexplorer.native-validation`。构建只写入忽略提交的 `native/output/` 与 `native/.build/`，不安装应用。产物是本地 ad-hoc 签名，没有 Developer ID 签名或 Apple 公证。
+Daily 构建使用 `local.zx.macexplorer.daily`，版本由 `scripts/build.py --personal` 的配置决定。普通构建 Bundle ID 为 `local.macexplorer.native-prototype`；测试构建为 `local.macexplorer.native-validation`。构建只写入忽略提交的 `native/output/` 与 `native/.build/`，不安装应用。普通构建和测试构建使用 ad-hoc 签名。登录钥匙串中有名为 `Mac Explorer Daily Local Signing` 的自签名代码签名证书时，Daily 构建用它签名：指定要求固定为 Bundle ID 加证书，重装后保留“完全磁盘访问权限”等隐私授权。缺少该证书时，Daily 构建回退为 ad-hoc 并给出警告。所有产物都没有 Developer ID 签名或 Apple 公证。
 
 ## 功能实现
 

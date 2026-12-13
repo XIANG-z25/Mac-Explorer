@@ -3,15 +3,33 @@ import ExplorerCore
 import IOKit
 import UniformTypeIdentifiers
 
-/// An Explorer-style browser for an Android phone over MTP. Object-based phone access
-/// stays out of filesystem operations, and the phone is only read: items are saved or
-/// opened as copies on this Mac.
+/// The Explorer window that shows the phone browser. It owns history, the address bar and
+/// search; the browser reports its moves so they become ordinary history entries.
 @MainActor
-final class NativeAndroidWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate,
-  NSCollectionViewDataSource, NSCollectionViewDelegate, NSSearchFieldDelegate, NSMenuDelegate {
-  private static var shared: NativeAndroidWindow?
+protocol AndroidBrowserOwner: AnyObject {
+  /// The browser moved to `url`; `replace` updates the current history entry instead of adding one.
+  func androidBrowser(navigatedTo url: URL, replace: Bool)
+  func androidBrowserGoBack()
+}
+
+/// An Explorer-style browser for an Android phone over MTP, shown inside an Explorer window
+/// at explorer://android locations. Object-based phone access stays out of filesystem
+/// operations, and the phone is only read: items are saved or opened as copies on this Mac.
+/// One browser holds the phone's single MTP session; Explorer windows take turns hosting it.
+@MainActor
+final class NativeAndroidBrowser: NSObject, NSTableViewDataSource, NSTableViewDelegate,
+  NSCollectionViewDataSource, NSCollectionViewDelegate, NSMenuDelegate {
+  static let shared = NativeAndroidBrowser()
 
   fileprivate struct Crumb: Equatable { let id: UInt32; let name: String }
+  /// A location as written in an explorer://android URL, with the names the address bar shows.
+  fileprivate struct Address: Equatable {
+    let device: String
+    let deviceName: String?
+    let storage: UInt32
+    let storageName: String?
+    let path: [Crumb]
+  }
   fileprivate struct Location: Equatable {
     let device: String
     let storage: UInt32
@@ -33,8 +51,13 @@ final class NativeAndroidWindow: NSWindowController, NSWindowDelegate, NSTableVi
   private var phoneNames: [String: String] = [:]
   private var storages: [AndroidStorage] = []
   private var location: Location?
-  private var history: [Location] = []
-  private var historyIndex = -1
+  let root = ExplorerRootView()
+  var window: NSWindow? { root.window }
+  private(set) weak var owner: AndroidBrowserOwner?
+  /// The location an Explorer window asked for, applied once the phone's storage is known.
+  private var pending: Address?
+  private var pendingSet = false
+  private var idleDisconnect: DispatchWorkItem?
   private var allRows: [Row] = []
   private var sortedRows: [Row] = []
   private var rows: [Row] = []
@@ -58,7 +81,6 @@ final class NativeAndroidWindow: NSWindowController, NSWindowDelegate, NSTableVi
   private var noThumbnail = Set<UInt32>()
   private var transfers: [UUID: Transfer] = [:]
   private var usbMonitor: USBDeviceMonitor?
-  private var keyMonitor: Any?
   private var kinds: [String: (String, UTType?)] = [:]
   private var icons: [String: NSImage] = [:]
   private var loading = false
@@ -73,12 +95,6 @@ final class NativeAndroidWindow: NSWindowController, NSWindowDelegate, NSTableVi
     var progress: AndroidSaveProgress?
   }
 
-  private let back = ExplorerButton(icon: "arrowLeft")
-  private let forward = ExplorerButton(icon: "arrowRight")
-  private let up = ExplorerButton(icon: "arrowUp")
-  private let refresh = ExplorerButton(icon: "refresh")
-  private let address = AndroidAddressBar()
-  private let search = NSSearchField()
   private let devicePopup = NSPopUpButton()
   private let storagePopup = NSPopUpButton()
   private let saveButton = ExplorerButton(title: NL("保存到"), icon: "download", dropdown: true)
@@ -95,57 +111,35 @@ final class NativeAndroidWindow: NSWindowController, NSWindowDelegate, NSTableVi
   private let cancelTransfers = ExplorerButton(icon: "close")
   private let dateFormatter = DateFormatter()
 
-  static func present() {
-    let controller = shared ?? NativeAndroidWindow()
-    shared = controller
-    controller.showWindow(nil)
-    controller.startMonitoring()
-    controller.refreshDevices(automatic: false)
-  }
-
-  /// Phone items dragged from this window onto an Explorer window.
+  /// Phone items dragged from the phone browser onto an Explorer window.
   static func drag(of info: NSDraggingInfo) -> AndroidDrag? {
     (info.draggingSource as? AndroidDragSource)?.activeAndroidDrag
   }
 
-  private init() {
+  private override init() {
     client = AndroidMTP(helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/android-reader"))
     sortKey = SortKey(rawValue: UserDefaults.standard.string(forKey: "AndroidSortKey") ?? "") ?? .name
     ascending = UserDefaults.standard.object(forKey: "AndroidSortAscending") as? Bool ?? true
     gridMode = UserDefaults.standard.bool(forKey: "AndroidGridView")
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 640),
-      styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
-    super.init(window: window)
-    window.title = NL("安卓手机（USB）"); window.minSize = NSSize(width: 720, height: 440)
-    window.isReleasedWhenClosed = false; window.delegate = self
-    window.setFrameAutosaveName("AndroidWindow")
+    super.init()
     thumbnails.countLimit = 800
     dateFormatter.dateFormat = "yyyy/M/d HH:mm"; dateFormatter.locale = NativeLanguage.formatLocale
-    buildViews(in: window)
-    if window.frame.origin == .zero { window.center() }
+    buildViews()
   }
   required init?(coder: NSCoder) { fatalError() }
 
   // MARK: Layout
 
-  private func buildViews(in window: NSWindow) {
-    let root = ExplorerRootView(); window.contentView = root
-    for view in [back, forward, up, refresh, address, search, devicePopup, storagePopup, saveButton, sortButton,
+  private func buildViews() {
+    let root = root
+    for view in [devicePopup, storagePopup, saveButton, sortButton,
       detailsButton, gridButton, scroll, message, status, transferStatus, progressBar, cancelTransfers] { root.addSubview(view) }
-    back.toolTip = NL("后退"); forward.toolTip = NL("前进"); up.toolTip = NL("上一级"); refresh.toolTip = NL("刷新")
     detailsButton.toolTip = NL("详细信息"); gridButton.toolTip = NL("大图标"); cancelTransfers.toolTip = NL("取消")
-    back.onPress = { [weak self] in self?.goBack() }
-    forward.onPress = { [weak self] in self?.goForward() }
-    up.onPress = { [weak self] in self?.goUp() }
-    refresh.onPress = { [weak self] in self?.reload() }
     saveButton.onPress = { [weak self] in self?.showSaveMenu() }
     sortButton.onPress = { [weak self] in self?.showSortMenu() }
     detailsButton.onPress = { [weak self] in self?.setGridMode(false) }
     gridButton.onPress = { [weak self] in self?.setGridMode(true) }
     cancelTransfers.onPress = { [weak self] in self?.cancelAllTransfers() }
-    address.onSelect = { [weak self] index in self?.openCrumb(index) }
-    search.delegate = self; search.sendsSearchStringImmediately = true; search.focusRingType = .none
-    search.placeholderString = NL("搜索")
     devicePopup.target = self; devicePopup.action = #selector(changeDevice)
     storagePopup.target = self; storagePopup.action = #selector(changeStorage)
     progressBar.style = .bar; progressBar.isIndeterminate = false; progressBar.minValue = 0; progressBar.maxValue = 1
@@ -156,21 +150,18 @@ final class NativeAndroidWindow: NSWindowController, NSWindowDelegate, NSTableVi
     NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
     root.onLayout = { [weak self, weak root] in
       guard let self, let root else { return }
-      let w = root.bounds.width, h = root.bounds.height
-      var x: CGFloat = 8
-      for button in [self.back, self.forward, self.up, self.refresh] { button.frame = NSRect(x: x, y: 8, width: 34, height: 34); x += 36 }
-      let searchWidth = min(260, max(160, w * 0.24))
-      self.address.frame = NSRect(x: x + 4, y: 9, width: max(100, w - x - searchWidth - 24), height: 32)
-      self.search.frame = NSRect(x: w - searchWidth - 12, y: 12, width: searchWidth, height: 26)
-      self.devicePopup.frame = NSRect(x: 12, y: 50, width: 180, height: 30)
-      self.storagePopup.frame = NSRect(x: 198, y: 50, width: 190, height: 30)
+      // The Explorer window supplies navigation, the address bar and search; this row holds
+      // the phone's own choices.
+      let w = root.bounds.width, h = root.bounds.height, top: CGFloat = 46
+      self.devicePopup.frame = NSRect(x: 12, y: 8, width: 180, height: 30)
+      self.storagePopup.frame = NSRect(x: 198, y: 8, width: 190, height: 30)
       var right = w - 12
-      for button in [self.gridButton, self.detailsButton] { button.frame = NSRect(x: right - 34, y: 48, width: 34, height: 34); right -= 36 }
+      for button in [self.gridButton, self.detailsButton] { button.frame = NSRect(x: right - 34, y: 6, width: 34, height: 34); right -= 36 }
       let sortWidth = self.sortButton.intrinsicContentSize.width, saveWidth = self.saveButton.intrinsicContentSize.width
-      self.sortButton.frame = NSRect(x: right - sortWidth - 8, y: 48, width: sortWidth, height: 34); right -= sortWidth + 12
-      self.saveButton.frame = NSRect(x: max(396, right - saveWidth), y: 48, width: saveWidth, height: 34)
-      self.scroll.frame = NSRect(x: 0, y: 90, width: w, height: max(100, h - 120))
-      self.message.frame = NSRect(x: 40, y: 90 + max(40, (h - 120) / 3), width: max(100, w - 80), height: 60)
+      self.sortButton.frame = NSRect(x: right - sortWidth - 8, y: 6, width: sortWidth, height: 34); right -= sortWidth + 12
+      self.saveButton.frame = NSRect(x: max(396, right - saveWidth), y: 6, width: saveWidth, height: 34)
+      self.scroll.frame = NSRect(x: 0, y: top, width: w, height: max(100, h - top - 30))
+      self.message.frame = NSRect(x: 40, y: top + max(40, (h - top - 30) / 3), width: max(100, w - 80), height: 60)
       self.status.frame = NSRect(x: 12, y: h - 26, width: max(100, w * 0.45), height: 20)
       let transferWidth = min(420, w * 0.5)
       self.cancelTransfers.frame = NSRect(x: w - 36, y: h - 30, width: 28, height: 28)
@@ -202,7 +193,7 @@ final class NativeAndroidWindow: NSWindowController, NSWindowDelegate, NSTableVi
     table.setDraggingSourceOperationMask(.copy, forLocal: false)
     table.setDraggingSourceOperationMask(.copy, forLocal: true)
     table.onOpen = { [weak self] in self?.openSelection() }
-    table.onBack = { [weak self] in self?.goBack() }
+    table.onBack = { [weak self] in self?.owner?.androidBrowserGoBack() }
     table.menu = itemMenu()
     updateSortIndicators()
   }
@@ -220,7 +211,7 @@ final class NativeAndroidWindow: NSWindowController, NSWindowDelegate, NSTableVi
     collection.setDraggingSourceOperationMask(.copy, forLocal: false)
     collection.setDraggingSourceOperationMask(.copy, forLocal: true)
     collection.onOpen = { [weak self] in self?.openSelection() }
-    collection.onBack = { [weak self] in self?.goBack() }
+    collection.onBack = { [weak self] in self?.owner?.androidBrowserGoBack() }
     collection.menu = itemMenu()
   }
 
@@ -243,18 +234,10 @@ final class NativeAndroidWindow: NSWindowController, NSWindowDelegate, NSTableVi
 
   private func startMonitoring() {
     if usbMonitor == nil { usbMonitor = USBDeviceMonitor { [weak self] in self?.scheduleDeviceRefresh() } }
-    if keyMonitor == nil {
-      keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-        guard let self, event.window === self.window else { return event }
-        return self.handleShortcut(event) ? nil : event
-      }
-    }
   }
 
   private func stopMonitoring() {
     usbMonitor?.stop(); usbMonitor = nil
-    if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-    keyMonitor = nil
   }
 
   /// USB plug and unplug events arrive in bursts; list devices once they settle.
@@ -321,10 +304,9 @@ final class NativeAndroidWindow: NSWindowController, NSWindowDelegate, NSTableVi
     for task in [infoTask, listTask, detailTask, sortTask, thumbnailTask] { task?.cancel() }
     generation += 1
     session?.disconnect(); session = nil
-    storages = []; storagePopup.removeAllItems(); location = nil; history = []; historyIndex = -1
+    storages = []; storagePopup.removeAllItems(); location = nil
     allRows = []; sortedRows = []; rows = []; cache.removeAll(); thumbnails.removeAllObjects(); noThumbnail = []
     table.reloadData(); collection.reloadData()
-    window?.title = NL("安卓手机（USB）")
     updateNavigation(); updateStatus()
   }
 
@@ -339,7 +321,6 @@ final class NativeAndroidWindow: NSWindowController, NSWindowDelegate, NSTableVi
           self.phoneNames[session.device] = name
           self.phones = self.phones.map { $0.id == session.device ? AndroidDevice(id: $0.id, name: name) : $0 }
           self.rebuildDevicePopup()
-          self.window?.title = name
         }
         self.applyStorages(info.storages)
       } catch is CancellationError {
@@ -367,8 +348,11 @@ final class NativeAndroidWindow: NSWindowController, NSWindowDelegate, NSTableVi
     }
     let storage = found.first(where: { $0.id == location?.storage }) ?? found[0]
     storagePopup.selectItem(at: found.firstIndex(where: { $0.id == storage.id }) ?? 0)
-    if location?.storage != storage.id, let session {
-      navigate(to: Location(device: session.device, storage: storage.id, path: []))
+    if pendingSet { applyPending() }
+    else if location?.storage != storage.id, let session {
+      let target = Location(device: session.device, storage: storage.id, path: [])
+      navigate(to: target, notify: false)
+      owner?.androidBrowser(navigatedTo: url(for: target), replace: true)
     }
   }
 
@@ -381,38 +365,15 @@ final class NativeAndroidWindow: NSWindowController, NSWindowDelegate, NSTableVi
 
   // MARK: Navigation
 
-  private func navigate(to target: Location, record: Bool = true, reveal: UInt32? = nil) {
-    if record {
-      if historyIndex >= 0, history.indices.contains(historyIndex), history[historyIndex] == target {} else {
-        history = Array(history.prefix(historyIndex + 1)) + [target]
-        if history.count > 100 { history.removeFirst(history.count - 100) }
-        historyIndex = history.count - 1
-      }
-    }
+  /// Shows `target`. Moves made here are reported to the hosting window as history entries;
+  /// moves the window asked for (`notify: false`) are not.
+  private func navigate(to target: Location, reveal: UInt32? = nil, notify: Bool = true) {
     location = target
     if let index = storages.firstIndex(where: { $0.id == target.storage }) { storagePopup.selectItem(at: index) }
-    if !filter.isEmpty { filter = ""; search.stringValue = "" }
+    filter = ""
     updateNavigation()
     load(reveal: reveal, resetScroll: true)
-  }
-
-  private func goBack() {
-    guard historyIndex > 0 else { return }
-    let previous = location
-    historyIndex -= 1
-    let target = history[historyIndex]
-    navigate(to: target, record: false, reveal: previous.flatMap { revealID(from: $0, in: target) })
-  }
-
-  private func goForward() {
-    guard historyIndex + 1 < history.count else { return }
-    historyIndex += 1
-    navigate(to: history[historyIndex], record: false)
-  }
-
-  private func goUp() {
-    guard let location, let last = location.path.last else { return }
-    navigate(to: Location(device: location.device, storage: location.storage, path: Array(location.path.dropLast())), reveal: last.id)
+    if notify { owner?.androidBrowser(navigatedTo: url(for: target), replace: false) }
   }
 
   /// The child of `target` that leads back to `previous`, to select it after going back or up.
@@ -422,29 +383,7 @@ final class NativeAndroidWindow: NSWindowController, NSWindowDelegate, NSTableVi
     return previous.path[target.path.count].id
   }
 
-  private func openCrumb(_ index: Int) {
-    guard let location else { return }
-    // Crumb 0 is the phone, crumb 1 the storage; both open the storage root.
-    let depth = max(0, index - 1)
-    guard depth != location.path.count else { reload(); return }
-    let target = Location(device: location.device, storage: location.storage, path: Array(location.path.prefix(depth)))
-    navigate(to: target, reveal: revealID(from: location, in: target))
-  }
-
   private func updateNavigation() {
-    back.isEnabled = historyIndex > 0
-    forward.isEnabled = historyIndex + 1 < history.count
-    up.isEnabled = !(location?.path.isEmpty ?? true)
-    refresh.isEnabled = session != nil
-    var crumbs: [String] = []
-    if let session { crumbs.append(phoneNames[session.device] ?? NL("安卓手机（USB）")) }
-    if let location, let storage = storages.first(where: { $0.id == location.storage }) {
-      crumbs.append(storage.name)
-      crumbs += location.path.map(\.name)
-    }
-    address.titles = crumbs
-    let folder = location?.path.last?.name ?? storages.first(where: { $0.id == location?.storage })?.name
-    search.placeholderString = folder.map { NL("在 {0} 中搜索", $0) } ?? NL("搜索")
     saveButton.isEnabled = session != nil && !selectedRows().isEmpty
   }
 
@@ -684,9 +623,11 @@ final class NativeAndroidWindow: NSWindowController, NSWindowDelegate, NSTableVi
   }
   @objc private func sortDirectionChosen(_ item: NSMenuItem) { setSort(sortKey, ascending: item.tag == 1) }
 
-  func controlTextDidChange(_ notification: Notification) {
-    guard (notification.object as? NSSearchField) === search else { return }
-    filter = search.stringValue.trimmingCharacters(in: .whitespaces)
+  /// Filters the current folder with the hosting window's search text.
+  func setFilter(_ text: String) {
+    let value = text.trimmingCharacters(in: .whitespaces)
+    guard value != filter else { return }
+    filter = value
     applyFilter(selecting: selectedIDs(), resetScroll: true)
   }
 
@@ -1015,32 +956,132 @@ final class NativeAndroidWindow: NSWindowController, NSWindowDelegate, NSTableVi
   }
   @objc private func openFromMenu() { openSelection() }
 
-  private func handleShortcut(_ event: NSEvent) -> Bool {
-    let flags = event.modifierFlags.intersection([.command, .option, .shift, .control])
-    let editing = window?.firstResponder is NSTextView
-    switch (event.keyCode, flags) {
-    case (123, [.option]) where !editing, (33, [.command]): goBack(); return true      // Alt+Left, Cmd+[
-    case (124, [.option]) where !editing, (30, [.command]): goForward(); return true   // Alt+Right, Cmd+]
-    case (126, [.option]) where !editing, (126, [.command]) where !editing: goUp(); return true  // Alt+Up, Cmd+Up
-    case (96, []), (15, [.command]): reload(); return true                 // F5, Cmd+R
-    case (3, [.command]): window?.makeFirstResponder(search); return true  // Cmd+F
-    case (53, []) where editing && !search.stringValue.isEmpty:
-      search.stringValue = ""; filter = ""; applyFilter(selecting: selectedIDs())
-      window?.makeFirstResponder(gridMode ? collection : table); return true
-    default: return false
+  // MARK: Hosting
+
+  /// Moves the browser into `container`, which belongs to the Explorer window now showing
+  /// the phone. A window that loses it shows its own placeholder until it takes it back.
+  func attach(to container: NSView, owner: AndroidBrowserOwner) {
+    idleDisconnect?.cancel(); idleDisconnect = nil
+    self.owner = owner
+    if root.superview !== container {
+      let returning = root.superview == nil
+      root.removeFromSuperview()
+      root.frame = container.bounds; root.autoresizingMask = [.width, .height]
+      container.addSubview(root)
+      // Storage retries pause while no window shows the phone; resume them on return.
+      if returning, session != nil, storages.isEmpty { loadInfo() }
     }
+    startMonitoring()
   }
 
-  // MARK: Window
+  func owns(_ owner: AndroidBrowserOwner) -> Bool { self.owner === owner }
 
-  func windowShouldClose(_ sender: NSWindow) -> Bool {
-    deviceRefresh?.cancel(); deviceTask?.cancel()
-    disconnect()
-    stopMonitoring()
-    phones = []; devicePopup.removeAllItems()
-    transferStatus.stringValue = ""
-    sender.orderOut(nil)
-    return false
+  /// The window left the phone. The session stays open for a minute so going back is
+  /// instant, and while files are still being saved.
+  func release(_ owner: AndroidBrowserOwner) {
+    guard self.owner === owner else { return }
+    self.owner = nil
+    root.removeFromSuperview()
+    scheduleIdleDisconnect()
+  }
+
+  private func scheduleIdleDisconnect() {
+    idleDisconnect?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, self.owner == nil else { return }
+      guard self.transfers.isEmpty else { self.scheduleIdleDisconnect(); return }
+      self.deviceRefresh?.cancel(); self.deviceTask?.cancel()
+      self.disconnect(); self.stopMonitoring()
+      self.phones = []; self.devicePopup.removeAllItems(); self.transferStatus.stringValue = ""
+    }
+    idleDisconnect = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: work)
+  }
+
+  /// Shows the location in `url`. `force` reads the folder again (Refresh).
+  func show(_ url: URL, force: Bool = false) {
+    pending = Self.address(url); pendingSet = true
+    guard session != nil else { refreshDevices(automatic: false); return }
+    guard !storages.isEmpty else { if force { reload() }; return }
+    applyPending(force: force)
+  }
+
+  private func applyPending(force: Bool = false) {
+    guard pendingSet, let session, !storages.isEmpty else { return }
+    let address = pending
+    pending = nil; pendingSet = false
+    if let address, address.device == session.device, storages.contains(where: { $0.id == address.storage }) {
+      let target = Location(device: session.device, storage: address.storage, path: address.path)
+      if target == location { if force { reload() }; return }
+      navigate(to: target, reveal: location.flatMap { revealID(from: $0, in: target) }, notify: false)
+      return
+    }
+    // The phone itself, or a location from an earlier connection whose object IDs may be
+    // stale: open the current storage's top level.
+    let storage = storages.first(where: { $0.id == location?.storage }) ?? storages[0]
+    let target = Location(device: session.device, storage: storage.id, path: [])
+    if target != location { navigate(to: target, notify: false) } else if force { reload() }
+    owner?.androidBrowser(navigatedTo: url(for: target), replace: true)
+  }
+
+  // MARK: Locations as URLs
+
+  private static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+
+  private static func url(device: String, deviceName: String?, storage: UInt32, storageName: String?, path: [Crumb]) -> URL {
+    func item(_ name: String, _ value: String) -> URLQueryItem {
+      URLQueryItem(name: name, value: value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? "")
+    }
+    var items = [item("d", device), item("s", String(storage))]
+    if let deviceName { items.append(item("dn", deviceName)) }
+    if let storageName { items.append(item("sn", storageName)) }
+    for crumb in path { items += [item("p", String(crumb.id)), item("n", crumb.name)] }
+    var components = URLComponents()
+    components.scheme = "explorer"; components.host = "android"; components.percentEncodedQueryItems = items
+    return components.url ?? URL(string: "explorer://android")!
+  }
+
+  private func url(for location: Location) -> URL {
+    Self.url(device: location.device, deviceName: phoneNames[location.device], storage: location.storage,
+      storageName: storages.first(where: { $0.id == location.storage })?.name, path: location.path)
+  }
+
+  fileprivate static func address(_ url: URL) -> Address? {
+    guard url.scheme == "explorer", url.host == "android",
+          let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+          let device = items.first(where: { $0.name == "d" })?.value, !device.isEmpty,
+          let storage = items.first(where: { $0.name == "s" })?.value.flatMap({ UInt32($0) }) else { return nil }
+    var path: [Crumb] = [], id: UInt32?
+    for item in items {
+      if item.name == "p" { id = item.value.flatMap { UInt32($0) } }
+      else if item.name == "n", let value = id { path.append(Crumb(id: value, name: item.value ?? "")); id = nil }
+    }
+    return Address(device: device, deviceName: items.first(where: { $0.name == "dn" })?.value,
+      storage: storage, storageName: items.first(where: { $0.name == "sn" })?.value, path: path)
+  }
+
+  static func isLocation(_ url: URL) -> Bool { url.scheme == "explorer" && url.host == "android" }
+
+  /// Phone › storage › folders. The phone and the storage both open the storage's top level.
+  static func crumbs(for url: URL) -> [AddressCrumb] {
+    guard let address = address(url) else { return [AddressCrumb(url: url, title: NL("安卓手机（USB）"))] }
+    func at(_ depth: Int) -> URL {
+      Self.url(device: address.device, deviceName: address.deviceName, storage: address.storage, storageName: address.storageName, path: Array(address.path.prefix(depth)))
+    }
+    var crumbs = [AddressCrumb(url: at(0), title: address.deviceName ?? NL("安卓手机（USB）"))]
+    if let name = address.storageName { crumbs.append(AddressCrumb(url: at(0), title: name)) }
+    for (index, crumb) in address.path.enumerated() { crumbs.append(AddressCrumb(url: at(index + 1), title: crumb.name)) }
+    return crumbs
+  }
+
+  static func parent(of url: URL) -> URL? {
+    guard let address = address(url), !address.path.isEmpty else { return nil }
+    return Self.url(device: address.device, deviceName: address.deviceName, storage: address.storage, storageName: address.storageName, path: Array(address.path.dropLast()))
+  }
+
+  static func title(of url: URL) -> String {
+    guard let address = address(url) else { return NL("安卓手机（USB）") }
+    return address.path.last?.name ?? address.storageName ?? address.deviceName ?? NL("安卓手机（USB）")
   }
 }
 
@@ -1051,11 +1092,11 @@ final class NativeAndroidWindow: NSWindowController, NSWindowDelegate, NSTableVi
 /// Items dragged from the phone window. An Explorer window that accepts the drop saves
 /// them itself instead of waiting for file promises.
 @MainActor final class AndroidDrag {
-  private weak var window: NativeAndroidWindow?
+  private weak var window: NativeAndroidBrowser?
   let storage: UInt32
   let parent: UInt32
   let items: [AndroidItem]
-  fileprivate init(window: NativeAndroidWindow, storage: UInt32, parent: UInt32, items: [AndroidItem]) {
+  fileprivate init(window: NativeAndroidBrowser, storage: UInt32, parent: UInt32, items: [AndroidItem]) {
     self.window = window; self.storage = storage; self.parent = parent; self.items = items
   }
   func save(to folder: URL) {
@@ -1066,11 +1107,11 @@ final class NativeAndroidWindow: NSWindowController, NSWindowDelegate, NSTableVi
 /// File promises for Finder, the desktop and other applications. Each promise saves
 /// one item through the window's session, so its progress appears in the window.
 private final class AndroidPromises: NSObject, NSFilePromiseProviderDelegate {
-  weak var window: NativeAndroidWindow?
-  let location: NativeAndroidWindow.Location
+  weak var window: NativeAndroidBrowser?
+  let location: NativeAndroidBrowser.Location
   private let queue = OperationQueue()
 
-  init(window: NativeAndroidWindow, location: NativeAndroidWindow.Location) {
+  init(window: NativeAndroidBrowser, location: NativeAndroidBrowser.Location) {
     self.window = window; self.location = location
     super.init()
     queue.maxConcurrentOperationCount = 1
@@ -1193,60 +1234,6 @@ final class AndroidGridSurface: NSView {
     guard selected || highlighted else { return }
     ExplorerPalette.selection.setFill()
     NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 4, yRadius: 4).fill()
-  }
-}
-
-/// Phone › storage › folders, each segment opening its level.
-final class AndroidAddressBar: NSView {
-  var onSelect: ((Int) -> Void)?
-  var titles: [String] = [] { didSet { if titles != oldValue { rebuild() } } }
-  private var buttons: [ExplorerButton] = []
-  private var chevrons: [NSImageView] = []
-  override var isFlipped: Bool { true }
-  override init(frame: NSRect) {
-    super.init(frame: frame)
-    wantsLayer = true
-    layer?.cornerRadius = 4; layer?.borderWidth = 1
-  }
-  required init?(coder: NSCoder) { fatalError() }
-  override func updateLayer() {
-    layer?.backgroundColor = ExplorerPalette.input.cgColor
-    layer?.borderColor = ExplorerPalette.border.cgColor
-  }
-  override var wantsUpdateLayer: Bool { true }
-  private func rebuild() {
-    (buttons as [NSView] + chevrons).forEach { $0.removeFromSuperview() }
-    buttons = titles.enumerated().map { index, title in
-      let button = ExplorerButton(title: title, icon: index == 0 ? "computer" : nil)
-      button.horizontalPadding = 6; button.iconDimension = 16
-      button.onPress = { [weak self] in self?.onSelect?(index) }
-      addSubview(button)
-      return button
-    }
-    chevrons = titles.dropLast().map { _ in
-      let view = NSImageView(image: ExplorerIcons.image("chevronRight", size: 12, color: ExplorerPalette.secondary))
-      addSubview(view)
-      return view
-    }
-    needsLayout = true
-  }
-  override func layout() {
-    super.layout()
-    // Show the deepest segments that fit, like a long path in the address bar.
-    let available = bounds.width - 8
-    var widths = buttons.map { min(220, $0.intrinsicContentSize.width) }
-    var first = 0
-    while first < buttons.count - 1, widths[first...].reduce(0, +) + CGFloat(buttons.count - first - 1) * 14 > available { first += 1 }
-    if first == buttons.count - 1, let last = widths.last { widths[widths.count - 1] = min(last, available) }
-    var x: CGFloat = 4
-    for (index, button) in buttons.enumerated() {
-      button.isHidden = index < first
-      if index > 0 { chevrons[index - 1].isHidden = index <= first }
-      guard index >= first else { continue }
-      if index > first { chevrons[index - 1].frame = NSRect(x: x, y: (bounds.height - 12) / 2, width: 12, height: 12); x += 14 }
-      button.frame = NSRect(x: x, y: (bounds.height - 28) / 2, width: widths[index], height: 28)
-      x += widths[index]
-    }
   }
 }
 

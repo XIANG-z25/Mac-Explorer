@@ -1130,5 +1130,6 @@
   "移入 NAS 回收站": "Move to NAS Recycle Bin",
   "缺少 NAS 原始位置。": "The original NAS location is missing.",
   "请选择不同且互不包含的项目。": "Select distinct items that don't contain each other.",
-  "重命名不能跨文件夹移动项目。": "Renaming can't move items to another folder."
+  "重命名不能跨文件夹移动项目。": "Renaming can't move items to another folder.",
+  "安卓手机正在另一个窗口中显示": "The Android phone is shown in another window"
 }

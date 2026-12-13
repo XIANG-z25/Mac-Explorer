@@ -41,7 +41,8 @@ try:
         if not args.personal:
             for name in ['install-native.sh', 'update-native.sh']:
                 shutil.copy2(root / 'scripts' / name, staged / 'Contents/Resources' / name)
-        subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', str(staged)], check=True)
+            subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', str(staged)], check=True)
+        # Daily is staged unchanged, keeping build.py's stable signature so privacy grants survive updates.
         subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(staged)], check=True)
         stem = f'Mac-Explorer-Daily-{version}-mac-arm64' if args.personal else f'Mac-Explorer-Native-{version}-mac-arm64'
         archive = output / f'{stem}.zip'

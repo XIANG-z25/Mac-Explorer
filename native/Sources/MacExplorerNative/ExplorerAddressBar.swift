@@ -1,10 +1,18 @@
 import AppKit
 import ExplorerCore
 
+/// One breadcrumb of a location that is not a file path, such as a phone folder.
+struct AddressCrumb: Equatable {
+  let url: URL
+  let title: String
+}
+
 struct AddressNavigationState: Equatable {
   let location: URL
   var title: String? = nil
   var tab: UUID? = nil
+  /// Breadcrumbs for a virtual location; nil shows `title` as a single crumb.
+  var crumbs: [AddressCrumb]? = nil
 }
 
 final class AddressBand: NSView {
