@@ -1,115 +1,109 @@
-> **Mac Explorer Daily · 个人维护分支（1.13.0）**
->
-> 基于 [qixiaoyu27/Mac-Explorer 1.11.0](https://github.com/qixiaoyu27/Mac-Explorer/tree/v1.11.0)，保留个人版功能、独立应用标识和设置。由 [XIANG-z25](https://github.com/XIANG-z25) 维护；感谢上游作者及贡献者。
->
-> [下载个人版 DMG / ZIP](https://github.com/XIANG-z25/Mac-Explorer/releases/latest) · [本次更新](docs/daily-1.13.0.md) · 源码分支：`zx/daily-native`。下方界面介绍来自上游，个人版差异以更新说明为准。
-
 <div align="center">
-  <img src="design/icon-selected-mirrored.png" width="88" alt="Mac Explorer 图标">
-  <h1>Mac Explorer</h1>
-  <p><strong>简体中文</strong> &nbsp;·&nbsp; <a href="README.zh-TW.md">繁體中文</a> &nbsp;·&nbsp; <a href="README.en.md">English</a></p>
-  <h3>熟悉的操作，Mac 的体验。</h3>
-  <p>一款原生 macOS 文件管理器，让熟悉的 Windows 文件管理习惯，在 Mac 上继续。<br>从工作文档到生活照片，为每天与文件打交道的你而做。</p>
+  <img src="design/icon-selected-mirrored.png" width="96" alt="Mac Explorer Daily 图标">
+  <h1>Mac Explorer Daily</h1>
+  <h3>Windows 风格的 Mac 文件管理器 · 个人日常版</h3>
+  <p>在 <a href="https://github.com/qixiaoyu27/Mac-Explorer">Mac Explorer</a> 的基础上，加入安卓手机、OneDrive、Keka 解压、NTFS 硬盘等日常需要的功能。<br>原生 Swift / AppKit，与上游版本互不干扰，可以同时安装。</p>
   <p>
-    <a href="#下载与安装"><strong>一键安装</strong></a> &nbsp;·&nbsp;
-    <a href="#日常所需触手可及">功能一览</a> &nbsp;·&nbsp;
-    <a href="https://github.com/XIANG-z25/Mac-Explorer/releases">更新记录</a>
+    <a href="https://github.com/XIANG-z25/Mac-Explorer/releases/latest"><strong>下载最新版</strong></a> &nbsp;·&nbsp;
+    <a href="#daily-有什么不同">功能一览</a> &nbsp;·&nbsp;
+    <a href="#下载与安装">安装说明</a> &nbsp;·&nbsp;
+    <a href="#更新记录">更新记录</a>
   </p>
   <p>
+    <a href="https://github.com/XIANG-z25/Mac-Explorer/releases/latest"><img src="https://img.shields.io/github/v/release/XIANG-z25/Mac-Explorer?label=Daily&amp;color=2f6feb" alt="最新版本"></a>
     <img src="https://img.shields.io/badge/platform-macOS%2013%2B-007ec6" alt="macOS 13+">
     <img src="https://img.shields.io/badge/chip-Apple%20Silicon-0e7490" alt="Apple Silicon">
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-4c8a10" alt="AGPL-3.0 license"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-4c8a10" alt="AGPL-3.0"></a>
     <a href="native/README.md"><img src="https://img.shields.io/badge/language-Swift-8641a5?logo=swift&amp;logoColor=white" alt="Swift"></a>
-    <a href="native/README.md"><img src="https://img.shields.io/badge/interface-AppKit-d05b23" alt="AppKit"></a>
   </p>
 </div>
 
 <br>
 
-![Mac Explorer 界面预览](docs/images/explorer-light-0.1.53.png)
+![Mac Explorer Daily 主窗口](docs/images/daily/main-light.png)
 
-<p align="center"><sub>图示为早期版本，当前版本界面以实际应用为准。</sub></p>
+从 Windows 换到 Mac，最想念的往往是资源管理器：多个标签页、一眼看清的地址栏、熟悉的剪切粘贴。[Mac Explorer](https://github.com/qixiaoyu27/Mac-Explorer) 把这些习惯带到了 Mac 上；**Daily** 是我自己每天在用的分支，在它的基础上补齐了手机、网盘、压缩包和移动硬盘这些日常场景。
 
-换到 Mac，有很多值得喜欢的新体验，也有一些早已顺手的习惯：沿着目录树找文件，复制一段路径直达目的地，在几个文件夹之间剪切、粘贴。Mac Explorer 希望把这些习惯接续下来，让你把注意力留给手头的事情。
+## Daily 有什么不同
 
-无论是整理一周的下载、挑选旅行照片，还是在多个项目之间切换，你都可以用熟悉的方式开始，再慢慢把视图、工具栏和快捷键调整成自己的样子。
+| | Daily 增加的功能 |
+| --- | --- |
+| 📱 **安卓手机** | USB 连接后直接在主窗口里浏览、搜索、保存照片和文件，无需额外安装软件 |
+| ☁️ **OneDrive 与云盘** | 侧栏直接打开 OneDrive，显示每个文件的同步状态，可按需下载或释放空间 |
+| 🔍 **更强的搜索** | 搜索文件内容，支持 `大小:>1GB`、`修改日期:本周`、`类型:图片` 等条件 |
+| 🗜️ **Keka 解压** | 双击压缩包交给 Keka 解压，编码、密码和解压位置按 Keka 的设置处理 |
+| 💽 **NTFS 硬盘** | 配合 Mounty 读写挂载的硬盘直接出现在侧栏，插上即可浏览、拷贝和推出 |
+| 🗄️ **NAS** | 批量重命名更快，右键「移入 NAS 回收站」，可撤销 |
+| ⚡ **大文件夹** | 5 万个文件按类型排序或分组不到 1 秒，上万张照片的手机相册几秒打开 |
+| 🔐 **保留授权** | 固定证书签名，更新后不必重新授予「完全磁盘访问权限」 |
 
+上游的多标签、目录树、八种视图、快速预览、撤销重做、深浅色主题、Git / SVN 状态等功能也都保留。
 
-## 下载与安装
+## 安卓手机，就在主窗口里
 
-1. 前往 [个人版下载页面](https://github.com/XIANG-z25/Mac-Explorer/releases/latest)，下载 **Mac-Explorer-Daily-1.13.0-mac-arm64.dmg**。
-2. 退出旧版，打开 DMG，把 **Mac Explorer Daily.app** 拖入「应用程序」并替换同名应用，保留 Daily 的偏好设置。
-3. 安装包采用 ad-hoc 临时签名，未经 Apple 公证。如系统阻止打开，请确认下载来源后在「系统设置 → 隐私与安全性」允许打开。
+![在主窗口中浏览安卓手机](docs/images/daily/android-light.png)
 
-支持 Apple Silicon（M 系列）和 macOS 13+。附件同时提供 ZIP 与 `SHA256SUMS.txt`。个人版请使用本仓库的下载包；上游的一键安装器安装的是上游应用。
+用数据线连接手机，在手机上选择「文件传输」，然后点侧栏的 **安卓手机（USB）**：
 
-个人版构建与打包：
+- **和本地文件夹一样浏览**：手机占用一个普通标签页，前进、后退、向上、刷新都能用；地址栏显示「手机 › 存储 › 文件夹」，点任意一级的 `›` 可以直接跳到别的存储或子文件夹。
+- **照片一目了然**：照片和视频显示缩略图，可切换大图标或详细信息视图，按名称、日期、类型、大小排序；在搜索框输入文字即可过滤当前文件夹。
+- **保存到 Mac**：选中文件后点「保存到」，或直接拖到 Explorer 窗口。整批文件夹一次保存，状态栏显示进度和速度，可随时取消，不会覆盖 Mac 上的同名文件。
+- **又快又稳**：所有窗口共用一个 USB 连接，大文件夹分批读取；离开手机页面一分钟后自动断开，不占着手机。
 
-```sh
-python3 -I native/scripts/build.py --personal
-python3 -I native/scripts/package-release.py --personal --app 'native/output/personal/Mac Explorer Daily.app'
-```
+自带 libmtp / libusb，不需要另装 Android File Transfer 等软件。目前为**只读**，不能向手机写入、改名或删除。
 
-个人版版本号在 `native/PERSONAL_VERSION`，普通上游构建仍使用 `native/VERSION`。安卓组件构建需要 `pkgconf`，首次构建会下载并校验固定版本的 libmtp/libusb。
+## 搜索：文件名、内容和条件
 
-## 日常所需，触手可及
+![按条件搜索](docs/images/daily/search-light.png)
 
-文件管理贯穿一天里许多细小的时刻。找到刚下载的附件，确认一份文档，把整理好的资料交给同事——这些小事，值得一套顺手的工具。
+在搜索框里可以直接组合条件，也可以和普通文字一起用：
+
+| 写法 | 含义 |
+| --- | --- |
+| `大小:>1GB` | 大于 1 GB 的文件 |
+| `修改日期:本周` · `修改日期:2026-01-01..2026-03-31` | 按修改时间筛选 |
+| `类型:图片` · `扩展名:pdf` | 按种类或扩展名筛选 |
+| `名称:报告` · `内容:预算` | 只匹配文件名，或只搜索文件内容 |
+
+文件内容搜索使用 macOS 的 Spotlight 索引，不需要等待扫描；也接受繁体中文和英文关键字。
+
+## OneDrive 与云盘
+
+OneDrive 在侧栏和地址栏中直接打开，不再跳转到 Finder；新建、复制、移动、重命名和删除到回收站都和普通文件夹一样。OneDrive、iCloud 云盘以及 `~/Library/CloudStorage` 下的其他云盘还会显示同步状态：
+
+- 详细信息视图多一列 **状态**：仅联机、在此设备上可用、正在同步、同步错误；其他视图在图标左下角标出。
+- 浏览时**不会自动下载**「仅联机」的文件，缩略图和预览只读取已下载的文件。
+- 右键 **下载到此设备** 或 **释放空间**；共享、版本历史等可通过「在 Finder 中显示」使用。
+
+## 压缩包交给 Keka
+
+安装 [Keka](https://www.keka.io/) 后，双击、回车或在地址栏打开压缩包都会直接交给 Keka 解压，解压位置、文件名编码、密码和排队都按 Keka 的设置。右键还有 **用 Keka 解压**（可多选）和 **查看压缩包内容**。没有安装 Keka 时，使用 Explorer 自带的解压。
+
+## NTFS 移动硬盘
+
+macOS 默认只能读取 NTFS 硬盘。安装 [Mounty](https://mounty.app/) 后，它会把 NTFS 硬盘以可读写方式重新挂载到 `~/.mounty`，Daily 会把这些硬盘直接显示在侧栏「此电脑」下，可浏览、拷贝和推出，挂载变化约 2 秒内更新，不用再打开 Finder。
+
+想做到**插上即可写**：在 Mounty 里为这块硬盘勾选自动挂载（中文界面显示为「自动安装」），并开启「登录时自动启动」。
+
+## 熟悉的 Windows 操作
 
 <table>
   <tr>
-    <td width="50%" valign="top">
-      <h3>浏览，有条不紊</h3>
-      <p>资料在下载目录，成品在项目文件夹，参考内容又放在另一处。用多个标签页保留各自的位置，沿目录树浏览，或输入路径直达目的地。</p>
-      <p>把常用文件夹固定到快速访问，也能导入 Finder 收藏夹，让熟悉的位置随手可达。</p>
-    </td>
-    <td width="50%" valign="top">
-      <h3>查看，恰到好处</h3>
-      <p>挑照片时看大图标，整理文档时看名称、日期和大小。八种视图适应不同内容，每个文件夹记住自己的布局与排序。</p>
-      <p>不确定是不是要找的文件？按下空格快速预览，看过之后再决定。</p>
-    </td>
+    <td width="50%"><img src="docs/images/daily/photos-light.png" alt="超大图标查看照片"></td>
+    <td width="50%"><img src="docs/images/daily/photos-dark.png" alt="深色模式"></td>
   </tr>
   <tr>
-    <td width="50%" valign="top">
-      <h3>整理，顺手完成</h3>
-      <p>把零散的下载归档，为文档改个清楚的名字，将准备好的资料打包。剪切、粘贴、拖放、重命名与撤销，延续熟悉的操作顺序。</p>
-      <p>收到压缩包时，先浏览内容再决定解压；需要分享时，也可以直接创建 ZIP。</p>
-    </td>
-    <td width="50%" valign="top">
-      <h3>习惯，由你定义</h3>
-      <p>喜欢明亮清晰，或习惯深色环境，都可以选择，也可以跟随系统。简体中文、繁体中文与英文，让界面用你熟悉的语言表达。</p>
-      <p>将常用操作留在工具栏，把快捷键调成顺手的组合，让工具配合你的节奏。</p>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>不同位置，一处浏览</h3>
-      <p>本机文稿、iCloud Drive、外接磁盘和网络共享，各有各的用途。用熟悉的导航方式访问这些位置，减少来回寻找入口。</p>
-      <p>从个人资料到共享文件夹，让日常整理有一个清晰的起点。</p>
-    </td>
-    <td width="50%" valign="top">
-      <h3>项目细节，随时查看</h3>
-      <p>处理代码项目时，通过 Git / SVN 集成查看文件状态与差异，按需完成版本管理操作。</p>
-      <p>不需要这些功能时，可以关闭检测，将注意力留给眼前的文件。</p>
-    </td>
+    <td align="center"><sub>超大图标浏览照片</sub></td>
+    <td align="center"><sub>深色模式</sub></td>
   </tr>
 </table>
 
-<br>
-
-## 熟悉，也尊重你的选择
-
-### 和 Finder 一起，各得其所
-
-你可以继续使用 Finder，也可以在需要目录树、多标签或熟悉的剪切粘贴流程时打开 Mac Explorer。它们可以共存，不必一次改变所有习惯。文件夹访问权限仍由 macOS 管理，系统集成功能由你主动开启。
-
-### 认真对待每一次整理
-
-文件里装着工作成果，也可能是只拍过一次的照片。普通删除会进入系统回收站；复制、移动与解压遇到重名文件时，不会静默覆盖。处理文件时，让结果清楚、让必要的确认被看见，是我们看重的基本体验。
-
-### 免费开源，一起慢慢打磨
-
-你可以自由使用，也可以查看源代码、提出改进或参与开发。一处不顺手的交互、一条不够清楚的提示，都值得被认真讨论。我们希望在这些具体的小事里，让 Mac Explorer 越来越好用。
+- **多标签页**：每个标签页保留自己的位置和历史，⌘T 新建。
+- **地址栏**：逐级 `›` 跳转，也可以直接输入或粘贴路径。
+- **八种视图**：超大图标到详细信息，每个文件夹记住自己的布局与排序，可按日期、类型等分组。
+- **剪切、粘贴、撤销**：延续 Windows 的操作顺序；重名时不会静默覆盖，删除进入回收站。
+- **快速预览**：按空格查看文件，右侧还有详细信息窗格和预览窗格。
+- **外观与语言**：浅色、深色或跟随系统；简体中文、繁体中文和英文。
 
 <details>
 <summary>常用快捷键</summary>
@@ -125,15 +119,40 @@ python3 -I native/scripts/package-release.py --personal --app 'native/output/per
 | 移到回收站 | ⌘⌫ |
 | 打开设置 | ⌘, |
 
-更多操作与自定义选项可在应用菜单和设置中查看。
-
 </details>
 
-## 反馈与参与
+## 下载与安装
 
-如果某一步让你停下来想了想，或某个熟悉的操作还不够顺手，欢迎 [告诉我们](https://github.com/qixiaoyu27/Mac-Explorer/issues)。描述你当时想做什么、遇到了什么，会帮助我们理解问题；报告故障时，请附上应用与 macOS 版本、复现步骤，并隐去私人信息。
+1. 打开 [最新版本](https://github.com/XIANG-z25/Mac-Explorer/releases/latest)，下载 **Mac-Explorer-Daily-版本号-mac-arm64.dmg**。
+2. 退出旧版，打开 DMG，把 **Mac Explorer Daily.app** 拖入「应用程序」并替换，原有设置会保留。
+3. 应用使用本地自签名证书，未经 Apple 公证。第一次打开如被系统阻止，请在「系统设置 → 隐私与安全性」中点「仍要打开」。
+4. 建议在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」中加入 Mac Explorer Daily，避免反复询问文件夹权限；以后更新无需重新授权。
 
-也欢迎参与代码、测试和文档改进，相关说明见 [开发文档](native/README.md) 与 [贡献约定](AGENTS.md)。感谢每一位愿意花时间试用、反馈和贡献的人，让这个项目一点点变得更完善。
+**系统要求**：Apple Silicon（M 系列）· macOS 13 或更高版本。附件同时提供 ZIP 和 `SHA256SUMS.txt`。
+
+**可选配套软件**
+
+| 软件 | 用途 | 说明 |
+| --- | --- | --- |
+| [Keka](https://www.keka.io/) | 解压各种压缩包 | 未安装时使用 Explorer 自带的解压 |
+| [Mounty](https://mounty.app/) | 读写 NTFS 硬盘 | 需要 macFUSE 和 ntfs-3g，安装方法见 Mounty 官网；Mounty 同样需要「完全磁盘访问权限」 |
+
+> Daily 的应用标识是 `local.zx.macexplorer.daily`，与上游 Mac Explorer 分开保存设置。上游的一键安装脚本安装的是上游版本，Daily 请使用本仓库的下载包。
+
+## 更新记录
+
+| 版本 | 主要变化 |
+| --- | --- |
+| [1.16.1](docs/daily-1.16.1.md) | 修复手机列表第一项被列标题遮住；手机地址栏每一级都有 `›` 菜单 |
+| [1.16.0](docs/daily-1.16.0.md) | 安卓手机移进主窗口的标签页；固定证书签名，更新不丢失授权 |
+| [1.15.1](docs/daily-1.15.1.md) | 大文件夹排序、分组大幅加快；图标进程出错不再影响主程序 |
+| [1.15.0](docs/daily-1.15.0.md) | 压缩包交给 Keka 解压 |
+| [1.14.1](docs/daily-1.14.1.md) | 内容搜索无结果时不再等待 |
+| [1.14.0](docs/daily-1.14.0.md) | OneDrive 直接浏览与云盘状态；Spotlight 内容搜索与条件搜索；安卓浏览提速 |
+| [1.13.0](docs/daily-1.13.0.md) | 整合上游 1.11.0；Mounty 硬盘显示在侧栏；安卓批量保存提速 |
+| [1.12.0](docs/daily-1.12.0.md) | 安卓 USB 浏览与保存；NAS 批量重命名和 NAS 回收站 |
+
+完整的下载包见 [Releases](https://github.com/XIANG-z25/Mac-Explorer/releases)。
 
 <details>
 <summary>版本策略</summary>
@@ -144,6 +163,19 @@ python3 -I native/scripts/package-release.py --personal --app 'native/output/per
 
 </details>
 
----
+## 从源码构建
+
+需要 macOS 13+、Xcode Command Line Tools 和 Python 3；安卓组件还需要 `pkgconf`，首次构建会下载并校验固定版本的 libmtp / libusb。
+
+```sh
+python3 -I native/scripts/build.py --personal
+python3 -I native/scripts/package-release.py --personal --app 'native/output/personal/Mac Explorer Daily.app'
+```
+
+版本号在 `native/PERSONAL_VERSION`。登录钥匙串里有名为 `Mac Explorer Daily Local Signing` 的代码签名证书时用它签名，否则使用 ad-hoc 签名（每次更新后需要重新授权）。更多说明见 [开发文档](native/README.md)。
+
+## 致谢与许可
+
+Daily 基于 [qixiaoyu27/Mac-Explorer](https://github.com/qixiaoyu27/Mac-Explorer)，感谢上游作者及 [所有贡献者](https://github.com/qixiaoyu27/Mac-Explorer/graphs/contributors)。Daily 的个人功能由 [XIANG-z25](https://github.com/XIANG-z25) 维护；上游通用功能的问题请反馈到 [上游仓库](https://github.com/qixiaoyu27/Mac-Explorer/issues)。
 
 [AGPL-3.0 开源许可](LICENSE) · 界面图标包含 [Lucide artwork（ISC）](native/ICON-LICENSE.txt)
