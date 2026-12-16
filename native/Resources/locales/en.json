@@ -1132,5 +1132,10 @@
   "请选择不同且互不包含的项目。": "Select distinct items that don't contain each other.",
   "重命名不能跨文件夹移动项目。": "Renaming can't move items to another folder.",
   "安卓手机正在另一个窗口中显示": "The Android phone is shown in another window",
-  "外部打开或定位时在新标签页打开": "Open externally revealed items in a new tab"
+  "外部打开或定位时在新标签页打开": "Open externally revealed items in a new tab",
+  "请输入有效的 SMB 服务器地址，例如 smb://server/share 或 \\\\192.168.1.10\\share。": "Enter a valid SMB server address, such as smb://server/share or \\\\192.168.1.10\\share.",
+  "smb://服务器/共享 或 \\\\服务器\\共享": "smb://server/share or \\\\server\\share",
+  "共享路径无效。": "Invalid share path.",
+  "共享路径超出挂载目录范围。": "Share path escapes the mounted volume.",
+  "共享目录中找不到指定路径。": "The requested path could not be found in the mounted share."
 }
