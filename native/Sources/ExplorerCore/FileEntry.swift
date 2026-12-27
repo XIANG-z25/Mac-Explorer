@@ -8,7 +8,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
   public let isPackage: Bool
   public let size: Int64
   public let modified: Date?
-  public let created: Date?
+  public internal(set) var created: Date?
   public let resourceIdentifier: Data?
   public let added: Date?
   public var vcsMark: String? = nil

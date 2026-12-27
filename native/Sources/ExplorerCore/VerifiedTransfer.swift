@@ -227,7 +227,7 @@ private struct TransferTree {
     return try withExtendedLifetime(held) { try body(directory, components.last!) }
   }
 
-  func restore(_ source: [TransferNode], from tree: TransferTree, target: [TransferNode], hooks: TransferHooks, updated: ((TransferNode) -> Void)? = nil) throws {
+  func restore(_ source: [TransferNode], from tree: TransferTree, target: [TransferNode], hooks: TransferHooks, dates: TransferCreationDates, updated: ((TransferNode) -> Void)? = nil) throws {
     let index = Dictionary(uniqueKeysWithValues: target.map { ($0.relative, $0) })
     let sourceIndex = Dictionary(uniqueKeysWithValues: source.map { ($0.relative, $0) })
     for node in source.reversed() {
@@ -239,7 +239,7 @@ private struct TransferTree {
         try original.stamp.requireUnchanged(file.stamp, control: hooks.control, stage: "properties.target_changed")
         defer { if let stamp = try? file.stamp { updated?(TransferNode(relative: node.relative, stamp: stamp, link: original.link, companion: try? AppleDoubleCompanion.stamp(in: parent, primary: name))) } }
         if let restore = hooks.restoreDates { try restore(file.raw, node.stamp) }
-        else { try VerifiedTransfer.restoreDates(file.raw, node.stamp) }
+        else { try VerifiedTransfer.restoreDates(file.raw, node.stamp, birth: dates.writable(node)) }
         try tree.withParent(node.relative, expected: sourceIndex) { directory, name in
           let from = try TransferFD(openat(directory, name, flags))
           try node.stamp.requireUnchanged(from.stamp, control: hooks.control, stage: "properties.source_changed")
@@ -374,6 +374,25 @@ private struct TransferTree {
 
 }
 
+/// macFUSE reports no creation dates for NTFS disks and its driver corrupts any that are set.
+private struct TransferCreationDates {
+  private let writes: Bool
+  private var stored: [String: TransferMoment?] = [:]
+  init(_ nodes: [TransferNode], source: TransferTree, destination: Int32) {
+    writes = NTFSFileTable(containing: destination) == nil
+    let missing = writes ? nodes.filter { $0.stamp.birth == TransferMoment(timespec()) } : []
+    guard !missing.isEmpty, let table = NTFSFileTable(containing: source.parent.fd.raw) else { return }
+    for node in missing {
+      let name = node.relative.isEmpty ? source.name : (node.relative as NSString).lastPathComponent
+      stored[node.relative] = .some(table.creationTime(inode: node.stamp.inode, modified: node.stamp.modified.timespecValue, name: name).map(TransferMoment.init))
+    }
+  }
+  /// Nil when the source has no known creation date to compare with.
+  func expected(_ node: TransferNode) -> TransferMoment? { stored[node.relative] ?? node.stamp.birth }
+  /// Nil keeps the creation date the destination gave the new item.
+  func writable(_ node: TransferNode) -> TransferMoment? { writes ? expected(node) : nil }
+}
+
 enum VerifiedTransfer {
   static func posix(_ code: Int32 = errno, function: String = #function, line: Int = #line) -> NSError {
     NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSDebugDescriptionErrorKey: "\(function):\(line)"])
@@ -381,10 +400,13 @@ enum VerifiedTransfer {
   static func failure(_ key: String) -> NSError { NSError(domain: "MacExplorer.Transfer", code: 1, userInfo: [NSLocalizedDescriptionKey: NL(key)]) }
 
   static func restoreDates(_ descriptor: Int32, _ stamp: TransferStamp) throws {
+    try restoreDates(descriptor, stamp, birth: stamp.birth)
+  }
+  fileprivate static func restoreDates(_ descriptor: Int32, _ stamp: TransferStamp, birth: TransferMoment?) throws {
     var attributes = attrlist()
     attributes.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
-    attributes.commonattr = attrgroup_t(ATTR_CMN_CRTIME | ATTR_CMN_MODTIME)
-    var times = [stamp.birth.timespecValue, stamp.modified.timespecValue]
+    attributes.commonattr = attrgroup_t(birth == nil ? ATTR_CMN_MODTIME : ATTR_CMN_CRTIME | ATTR_CMN_MODTIME)
+    var times = (birth.map { [$0.timespecValue] } ?? []) + [stamp.modified.timespecValue]
     let result = times.withUnsafeMutableBytes { fsetattrlist(descriptor, &attributes, $0.baseAddress!, $0.count, 0) }
     guard result == 0 else { throw failure("无法恢复文件日期，来源已保留。") }
   }
@@ -407,15 +429,16 @@ enum VerifiedTransfer {
       }
     }
   }
-  private static func datesMatch(_ source: [TransferNode], _ target: [TransferNode], filesystem: String) -> Bool {
+  private static func datesMatch(_ source: [TransferNode], _ target: [TransferNode], filesystem: String, dates: TransferCreationDates) -> Bool {
     let birthUnit: Int64 = filesystem == "msdos" ? 10_000_000 : ["smbfs", "ntfs"].contains(filesystem) ? 100 : 1
     let modifiedUnit: Int64 = filesystem == "msdos" ? 2_000_000_000 : birthUnit == 100 ? 100 : 1
     func equal(_ a: TransferMoment, _ b: TransferMoment, unit: Int64) -> Bool {
       if unit > 1_000_000_000 { return Int(floor(Double(a.seconds) / 2)) == Int(floor(Double(b.seconds) / 2)) }
       return a.seconds == b.seconds && Int64(a.nanos) / unit == Int64(b.nanos) / unit
     }
-    return sameLayout(source, target) && zip(source, target).allSatisfy {
-      equal($0.stamp.birth, $1.stamp.birth, unit: birthUnit) && equal($0.stamp.modified, $1.stamp.modified, unit: modifiedUnit)
+    return sameLayout(source, target) && zip(source, target).allSatisfy { before, after in
+      if let birth = dates.expected(before), !equal(birth, after.stamp.birth, unit: birthUnit) { return false }
+      return equal(before.stamp.modified, after.stamp.modified, unit: modifiedUnit)
     }
   }
   private static func rename(_ source: TransferTree, _ destination: TransferTree, hooks: TransferHooks) throws {
@@ -598,16 +621,17 @@ enum VerifiedTransfer {
       var filesystem = statfs()
       guard fstatfs(stage.fd.raw, &filesystem) == 0 else { throw posix() }
       let fsName = withUnsafePointer(to: &filesystem.f_fstypename) { $0.withMemoryRebound(to: CChar.self, capacity: 16) { String(cString: $0) } }
+      let dates = TransferCreationDates(before, source: source, destination: stage.fd.raw)
       while true {
         do {
           try FileTransferControl.measure(hooks.control, "properties.restore", phase: .properties) {
-            try payload.restore(before, from: source, target: before.compactMap { expectedTarget[$0.relative] }, hooks: hooks, updated: {
+            try payload.restore(before, from: source, target: before.compactMap { expectedTarget[$0.relative] }, hooks: hooks, dates: dates, updated: {
               expectedTarget[$0.relative] = $0
               if direct { owned[$0.relative] = $0 }
             })
           }
           try hooks.checkpoint?(.afterDates, source.url, payload.url)
-          datesVerified = datesMatch(before, try FileTransferControl.measure(hooks.control, "capture.target.dates", phase: .verifying) { try payload.capture(control: hooks.control) }, filesystem: fsName)
+          datesVerified = datesMatch(before, try FileTransferControl.measure(hooks.control, "capture.target.dates", phase: .verifying) { try payload.capture(control: hooks.control) }, filesystem: fsName, dates: dates)
           guard datesVerified else { throw failure("文件日期校验失败，来源已保留。") }
           break
         } catch {
@@ -629,12 +653,12 @@ enum VerifiedTransfer {
       try hooks.control?.check()
       guard try sourceUnchanged(before, FileTransferControl.measure(hooks.control, "capture.source.before_publish", phase: .verifying) { try source.capture(control: hooks.control) }) else { throw failure("项目在传输期间发生变化，已停止操作。") }
       let staged = try FileTransferControl.measure(hooks.control, "capture.target.before_publish", phase: .verifying) { try payload.capture(control: hooks.control) }
-      guard sameLayout(before, staged), sourceUnchanged(before.compactMap { expectedTarget[$0.relative] }, staged), !datesVerified || datesMatch(before, staged, filesystem: fsName) else { throw failure("文件内容校验失败，来源已保留。") }
+      guard sameLayout(before, staged), sourceUnchanged(before.compactMap { expectedTarget[$0.relative] }, staged), !datesVerified || datesMatch(before, staged, filesystem: fsName, dates: dates) else { throw failure("文件内容校验失败，来源已保留。") }
       try FileTransferControl.measure(hooks.control, "publish", phase: .publishing) { if !direct { try rename(payload, destination, hooks: hooks) } }
       published = true
       try hooks.checkpoint?(.afterPublish, source.url, destination.url)
       let final = try FileTransferControl.measure(hooks.control, "capture.target.final", phase: .verifying) { try destination.capture(control: hooks.control) }
-      guard sameLayout(staged, final), zip(staged, final).allSatisfy({ $0.stamp.unchanged($1.stamp, ignoreChangeTime: !direct && $0.relative.isEmpty) }), !datesVerified || datesMatch(before, final, filesystem: fsName) else { throw failure("目标校验失败，来源已保留。") }
+      guard sameLayout(staged, final), zip(staged, final).allSatisfy({ $0.stamp.unchanged($1.stamp, ignoreChangeTime: !direct && $0.relative.isEmpty) }), !datesVerified || datesMatch(before, final, filesystem: fsName, dates: dates) else { throw failure("目标校验失败，来源已保留。") }
       if move {
         while true {
           do {

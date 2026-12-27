@@ -75,6 +75,8 @@ public enum DirectoryReader {
     entries.reserveCapacity(urls.count)
     for entry in built { if let entry { entries.append(entry) } }
     let skippedCount = urls.count - entries.count
+    NTFSFileTable.restoreCreationDates(&entries, in: resolvedDirectory.path)
+    try Task.checkCancellation()
 
     return DirectorySnapshot(
       directory: directory,
@@ -88,8 +90,11 @@ public enum DirectoryReader {
   /// `displayParent` keeps the caller's path spelling, e.g. through a symlinked folder.
   public static func entry(at url: URL, displayParent: URL? = nil) -> FileEntry? {
     let parent = url.deletingLastPathComponent()
-    return try? makeEntry(url, displayParent: displayParent ?? parent,
-      cloud: CloudItems.isCloudPath(parent.resolvingSymlinksInPath().path), manager: FileManager())
+    guard let entry = try? makeEntry(url, displayParent: displayParent ?? parent,
+      cloud: CloudItems.isCloudPath(parent.resolvingSymlinksInPath().path), manager: FileManager()) else { return nil }
+    var entries = [entry]
+    NTFSFileTable.restoreCreationDates(&entries, in: parent.path)
+    return entries[0]
   }
 
   private static func makeEntry(_ url: URL, displayParent: URL, cloud: Bool, manager: FileManager) throws -> FileEntry? {

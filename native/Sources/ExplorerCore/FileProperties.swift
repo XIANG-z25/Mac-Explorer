@@ -73,7 +73,8 @@ public enum FilePropertiesReader {
       // Negative Unix timestamps are valid. For an all-zero stat value, ask the
       // filesystem's optional creation-date API instead of inventing an unavailable date.
       if birth.tv_sec == 0 && birth.tv_nsec == 0 {
-        created = (try? URL(fileURLWithPath: paths[0]).resourceValues(forKeys: [.creationDateKey]))?.creationDate
+        created = NTFSFileTable.isMacFUSE(paths[0]) ? NTFSFileTable.creationDate(of: paths[0], latest)
+          : (try? URL(fileURLWithPath: paths[0]).resourceValues(forKeys: [.creationDateKey]))?.creationDate
       } else { created = date(birth) }
     } else { created = nil }
     let modified = latest.map { date($0.st_mtimespec) }
