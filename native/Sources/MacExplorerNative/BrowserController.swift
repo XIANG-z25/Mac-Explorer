@@ -139,7 +139,8 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   private var pendingRename: String?
   var testTrashDirectory: URL?
   private(set) var message = ""
-  private var operationError: String?
+  // Keeps a shown operation error current without replacing a folder's own loading error.
+  private var operationError: String? { didSet { if lastError == oldValue { lastError = operationError } } }
   private var needsFullDiskAccess = false
   var cloudDrive: URL? { let url = home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs"); return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true ? url : nil }
   private var providerCloudDrives: [NativeCloudDrive] = []
@@ -2262,7 +2263,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   private var networkDeletionHint: Bool { selectedHiddenNetwork || !selectedNetworkRows.isEmpty }
   private var deletionTitle: String { networkDeletionHint ? NL("移入 NAS 回收站") : NL("删除") }
   private func recycleNASSelection(_ sources: [URL], window: NSWindow) {
-    busy = true; message = NL("正在检查 NAS 回收站…"); operationError = nil; updateStatus()
+    busy = true; message = NL("正在检查 NAS 回收站…"); operationError = nil; needsFullDiskAccess = false; updateStatus()
     Task { @MainActor [weak self, weak window] in
       let prepared = await Task.detached { Result { try NASRecycle.prepare(sources) } }.value
       guard let self else { return }

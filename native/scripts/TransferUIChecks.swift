@@ -199,7 +199,7 @@ import ObjectiveC
               !fm.fileExists(atPath: recycled.path), "Reject the whole drop when a parent symlink leads into Trash")
     try fm.removeItem(at: alias); try fm.removeItem(at: prior)
     // A file on a NAS must take the NAS recycle path, which refuses this local stand-in untouched.
-    browser.reload(); try await until { !browser.loading && browser.lastError == nil }
+    // The refused drop above left its own error showing, which the new failure has to replace.
     browser.deletionNetworkLocation = { $0.path == discard.path }
     board.clearContents(); board.writeObjects([discard as NSURL])
     guard let networkTrash = browser.sidebarDocument.subviews.compactMap({ $0 as? ExplorerSidebarRow }).first(where: { $0.accessibilityLabel() == NL("回收站") }) else {
@@ -224,7 +224,13 @@ import ObjectiveC
       }
       try await until { panel.pendingAlert != nil }
       let alert = panel.pendingAlert!.0
-      if action == "close" { panel.window.performClose(nil) }
+      if action == "close" {
+        // Transfers share one window, so closing it hides it and leaves each transfer waiting for its answer.
+        panel.window.performClose(nil)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        try check(browser.busy && result == nil && panel.pendingAlert?.0 === alert && panel.control?.isCancelled == false, "close: hiding the shared window keeps the transfer waiting")
+        panel.cancel.performClick(nil)
+      }
       else if action == "cancel" { panel.cancel.performClick(nil) }
       else {
         if action == "retry" { try fm.moveItem(at: existing, to: target.appendingPathComponent("previous.txt")) }
