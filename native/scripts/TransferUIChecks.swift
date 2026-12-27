@@ -198,11 +198,25 @@ import ObjectiveC
               (try Data(contentsOf: discard)) == Data("recoverable".utf8) && (try Data(contentsOf: prior)) == Data("prior".utf8) &&
               !fm.fileExists(atPath: recycled.path), "Reject the whole drop when a parent symlink leads into Trash")
     try fm.removeItem(at: alias); try fm.removeItem(at: prior)
+    // A file on a NAS must take the NAS recycle path, which refuses this local stand-in untouched.
+    browser.reload(); try await until { !browser.loading && browser.lastError == nil }
+    browser.deletionNetworkLocation = { $0.path == discard.path }
+    board.clearContents(); board.writeObjects([discard as NSURL])
+    guard let networkTrash = browser.sidebarDocument.subviews.compactMap({ $0 as? ExplorerSidebarRow }).first(where: { $0.accessibilityLabel() == NL("回收站") }) else {
+      throw NativeSmoke.Failure(description: "Missing sidebar recycle bin for the NAS drop")
+    }
+    let networkDrag = TransferUIDrag(view: networkTrash, board: board, point: NSPoint(x: 45, y: 18))
+    networkDrag.draggingSourceOperationMask = .move
+    _ = networkTrash.performDragOperation(networkDrag)
+    try await until { !browser.busy && browser.lastError == NL("无法确认 NAS 共享位置，已停止。") }
+    try check(fm.fileExists(atPath: discard.path) && !fm.fileExists(atPath: recycled.path),
+              "Dropping a NAS file on the recycle bin uses NAS recycling, not the local Trash")
+    browser.deletionNetworkLocation = nil
 
     for action in ["skip", "sheet-cancel", "escape", "cancel", "close", "keep-both", "retry", "replace"] {
       fputs("Collision fixture: \(action)\n", stderr)
       if action == "replace" { try Data("replace-original".utf8).write(to: existing) }
-      let panel = NativeTransferPanel(parent: window, showsWindows: false)
+      let panel = NativeTransferPanel(showsWindows: false)
       var result: FileActionResult?
       let store = browser.trashStore
       browser.runTransferOperation(panel: panel, completion: { result = $0 }) { control in
@@ -233,12 +247,12 @@ import ObjectiveC
       panel.resolve(alert, response: .alertFirstButtonReturn)
       if action == "keep-both" { try fm.removeItem(at: result!.succeeded[0]) }
     }
-    let next = NativeTransferPanel(parent: window, showsWindows: false)
+    let next = NativeTransferPanel(showsWindows: false)
     browser.runTransferOperation(panel: next) { control in FileActions.transfer([file], to: empty, move: false, control: control) }
     try await until { !browser.busy && fm.fileExists(atPath: empty.appendingPathComponent("item.txt").path) }
     try check(try Data(contentsOf: empty.appendingPathComponent("item.txt")) == Data("source".utf8), "A new transfer succeeds in the same browser after collision cancellation")
     for login in [false, true] {
-      let panel = NativeTransferPanel(parent: nil, showsWindows: false); panel.control = FileTransferControl()
+      let panel = NativeTransferPanel(showsWindows: false); panel.control = FileTransferControl()
       var replies = 0
       if login { panel.login(server: "fixture.invalid", account: "fixture", previous: nil, error: nil) { _ in replies += 1 } }
       else { panel.present(NSAlert()) { _ in replies += 1 } }
@@ -246,7 +260,7 @@ import ObjectiveC
       panel.cancel.performClick(nil); panel.resolve(alert, response: .alertFirstButtonReturn); panel.close()
       try check(replies == 1 && panel.pendingAlert == nil, "Cancelling \(login ? "login" : "keychain warning") releases exactly one reply, including late sheet callbacks")
     }
-    let panel = NativeTransferPanel(parent: nil, showsWindows: false); panel.control = FileTransferControl()
+    let panel = NativeTransferPanel(showsWindows: false); panel.control = FileTransferControl()
     var answers: [String] = []
     let first = NSAlert(), second = NSAlert()
     panel.present(first) { _ in answers.append("first") }; panel.resolve(first, response: .alertFirstButtonReturn)
