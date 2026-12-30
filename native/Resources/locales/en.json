@@ -1137,5 +1137,8 @@
   "smb://服务器/共享 或 \\\\服务器\\共享": "smb://server/share or \\\\server\\share",
   "共享路径无效。": "Invalid share path.",
   "共享路径超出挂载目录范围。": "Share path escapes the mounted volume.",
-  "共享目录中找不到指定路径。": "The requested path could not be found in the mounted share."
+  "共享目录中找不到指定路径。": "The requested path could not be found in the mounted share.",
+  "仍然复制会保留原文件，副本可能缺少此属性。": "The original will be kept. The copy may lack this attribute.",
+  "本次复制中，同名属性写入被拒时仍然复制": "Copy anyway if this attribute is refused again during this transfer",
+  "已复制，但部分属性未保留：{0}": "Copied without some properties: {0}"
 }
