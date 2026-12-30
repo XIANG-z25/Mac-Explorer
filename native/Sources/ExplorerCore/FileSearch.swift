@@ -96,6 +96,31 @@ public struct FileSearchFilters: Equatable, Sendable {
 }
 
 public enum FileSearch {
+  private static func read(_ folders: [URL]) -> [Result<DirectorySnapshot, Error>] {
+    if folders.count == 1 { return [Result { try DirectoryReader.read(folders[0]) }] }
+    var results = [Result<DirectorySnapshot, Error>?](repeating: nil, count: folders.count)
+    results.withUnsafeMutableBufferPointer { storage in
+      // Each iteration writes only its own position.
+      let results = storage
+      DispatchQueue.concurrentPerform(iterations: folders.count) { index in results[index] = Result { try DirectoryReader.read(folders[index]) } }
+    }
+    return results.map { $0! }
+  }
+
+  /// Nil when the text needs full Unicode comparison.
+  private static func asciiLowercased(_ text: String) -> [UInt8]? {
+    text.utf8.allSatisfy { $0 >= 32 && $0 < 127 } ? text.utf8.map { $0 | (65...90 ~= $0 ? 32 : 0) } : nil
+  }
+  private static func asciiContains(_ name: String, _ text: [UInt8]) -> Bool? {
+    name.utf8.withContiguousStorageIfAvailable { bytes -> Bool? in
+      guard bytes.allSatisfy({ $0 >= 32 && $0 < 127 }) else { return nil }
+      guard bytes.count >= text.count else { return false }
+      return (0...bytes.count - text.count).contains { start in
+        text.indices.allSatisfy { bytes[start + $0] | (65...90 ~= bytes[start + $0] ? 32 : 0) == text[$0] }
+      }
+    } ?? nil
+  }
+
   /// Reads folders for names and properties; where Spotlight has indexed the folder it also
   /// finds contents and matches beyond the reading limit. `spotlight: false` reads only.
   public static func search(in directory: URL, query: String, showHidden: Bool, mode: FileSearchMode = .text, filters: FileSearchFilters = .init(),
@@ -111,8 +136,10 @@ public enum FileSearch {
       do { expression = try NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) }
       catch { throw NSError(domain: "FileSearch", code: 1, userInfo: [NSLocalizedDescriptionKey: NL("正则表达式无效")]) }
     }
+    let plain = expression == nil ? asciiLowercased(text) : nil
     func nameMatches(_ name: String) throws -> Bool {
       if matchAll { return true }
+      if let plain, let found = asciiContains(name, plain) { return found }
       guard let expression else { return name.range(of: text, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
       var found = false, timedOut = false
       let started = ProcessInfo.processInfo.systemUptime
@@ -133,11 +160,18 @@ public enum FileSearch {
     // Contents cannot be read from folder listings; such searches use the index only.
     if parsed.contents.isEmpty {
       var queue = [directory], cursor = 0
+      // The next folders are read together but examined in queue order, so the results
+      // and the point where a limit cuts them off do not depend on timing.
+      var ahead: [Result<DirectorySnapshot, Error>] = [], firstAhead = 0
       while cursor < queue.count && visited < 30_000 && matches.count < 1_000 {
         try Task.checkCancellation()
-        let current = queue[cursor]; cursor += 1
+        if cursor - firstAhead == ahead.count {
+          firstAhead = cursor
+          ahead = read(Array(queue[cursor..<min(queue.count, cursor + 8)]))
+        }
+        let loaded = ahead[cursor - firstAhead]; cursor += 1
         let snapshot: DirectorySnapshot
-        do { snapshot = try DirectoryReader.read(current) }
+        do { snapshot = try loaded.get() }
         catch is CancellationError { throw CancellationError() }
         catch { if cursor == 1 { throw error }; skipped += 1; continue }
         skipped += snapshot.skippedCount

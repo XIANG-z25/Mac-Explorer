@@ -146,6 +146,90 @@ struct CoreValidation {
       try manager.destinationOfSymbolicLink(atPath: root.appendingPathComponent($0).path)
     }
     try check(afterLinks == beforeLinks, "Fixture links preserved")
+    for pair in [["z.01", "a.1"], ["z.a", "a.á"], ["z.e", "a.é"]] {
+      let values = pair.map { entry($0) }
+      for ascending in [true, false] {
+        let expected = ascending ? Array(pair.reversed()) : pair
+        try check(names(values, sort: .kind, ascending: ascending) == expected, "Equal kind ranks use filename")
+        try check(names(values.reversed(), sort: .kind, ascending: ascending) == expected, "Kind ties ignore input order")
+      }
+    }
+
+    // Both ways to read a folder must agree on every property the interface shows.
+    let mixed = root.appendingPathComponent("mixed", isDirectory: true)
+    try manager.createDirectory(at: mixed, withIntermediateDirectories: false)
+    for name in ["\u{e9}-composed", "e\u{301}-decomposed", "资料 (1).txt", "a:b", "100% #1?.txt", ".hidden", "._sidecar", "a..b", "flagged"] {
+      try payload.write(to: mixed.appendingPathComponent(name))
+    }
+    for name in ["Folder", "Some.app", "Doc.rtfd", "v1.2", ".hidden-folder", "._folder"] {
+      try manager.createDirectory(at: mixed.appendingPathComponent(name), withIntermediateDirectories: false)
+    }
+    for (name, target) in ["to-folder": "Folder", "to-app": "Some.app", "to-file": "flagged", "to-nothing": "missing", "._link": "Folder"] {
+      try manager.createSymbolicLink(atPath: mixed.appendingPathComponent(name).path, withDestinationPath: target)
+    }
+    try check(chflags(mixed.appendingPathComponent("flagged").path, UInt32(UF_HIDDEN)) == 0, "Hidden flag fixture")
+    func properties(_ entries: [FileEntry]) -> [String] {
+      func moment(_ date: Date?) -> UInt64? { date?.timeIntervalSinceReferenceDate.bitPattern }
+      return entries.map { "\(Array($0.id.utf8)) \($0.url) \($0.isDirectory) \($0.isSymbolicLink) \($0.isPackage) \($0.isHidden) \($0.size) \(String(describing: [moment($0.modified), moment($0.created), moment($0.added)])) \($0.kind)" }.sorted()
+    }
+    for place in [mixed, URL(fileURLWithPath: "/"), URL(fileURLWithPath: "/System/Library")] {
+      let resolved = place.resolvingSymlinksInPath()
+      guard let bulk = try DirectoryReader.readBulk(resolved, displayParent: place, cloud: false, manager: manager) else {
+        try check(false, "Local folders are read in bulk"); break
+      }
+      let plain = try DirectoryReader.readFoundation(resolved, displayParent: place, cloud: false, manager: manager)
+      try check(properties(bulk.0) == properties(plain.0) && bulk.1 == plain.1, "Bulk reading matches Foundation in \(place.lastPathComponent)")
+    }
+    try check(try DirectoryReader.read(mixed).entries.count == 19, "Sidecar files stay out of the listing")
+    try check(try !DirectoryReader.read(URL(fileURLWithPath: "/private/etc")).entries.isEmpty, "System folders reached through a link open")
+
+    let wide = root.appendingPathComponent("wide", isDirectory: true)
+    for folder in 0..<20 {
+      let child = wide.appendingPathComponent("folder-\(folder)", isDirectory: true)
+      try manager.createDirectory(at: child, withIntermediateDirectories: true)
+      for item in 0..<3 { try payload.write(to: child.appendingPathComponent("Match-\(item).txt")) }
+    }
+    let folders = try DirectoryReader.read(wide).entries
+    let folderOrder = try folders.flatMap { try DirectoryReader.read($0.url).entries.map(\.id) }
+    for _ in 0..<5 {
+      try check(try FileSearch.search(in: wide, query: "match", showHidden: false, spotlight: false).entries.map(\.id) == folderOrder, "Reading folders together keeps the result order")
+    }
+
+    let searchRoot = root.appendingPathComponent("search-tests", isDirectory: true)
+    try manager.createDirectory(at: searchRoot, withIntermediateDirectories: false)
+    let star = searchRoot.appendingPathComponent("*foo.txt")
+    try payload.write(to: star)
+    let epoch = Date(timeIntervalSince1970: 0)
+    try manager.setAttributes([.modificationDate: epoch], ofItemAtPath: star.path)
+    let wildcard = try FileSearch.search(in: searchRoot, query: "*.txt", showHidden: false, mode: .wildcard)
+    try check(wildcard.entries.map(\.name) == ["*foo.txt"], "Wildcard consumes a literal star and subsequent bytes")
+    try check(try DirectoryReader.read(searchRoot).entries.first?.modified == epoch, "Unix epoch is a valid modification date")
+    for suffix in ["app", "framework", "xcodeproj", "xcworkspace", "bundle", "unknown-extension"] {
+      let folder = searchRoot.appendingPathComponent("Test." + suffix, isDirectory: true)
+      try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+      let name = "inside-" + suffix
+      try payload.write(to: folder.appendingPathComponent(name))
+      let systemPackage = try folder.resourceValues(forKeys: [.isPackageKey]).isPackage ?? false
+      let item = try DirectoryReader.read(searchRoot).entries.first { $0.name == folder.lastPathComponent }
+      try check(item?.isPackage == systemPackage, "Package status follows Foundation for " + suffix)
+      let matches = try FileSearch.search(in: searchRoot, query: name, showHidden: false, mode: .wildcard)
+      try check(matches.entries.count == (systemPackage ? 0 : 1), "Search uses the same package boundary for " + suffix)
+    }
+
+    let big = root.appendingPathComponent("search-budget", isDirectory: true)
+    try manager.createDirectory(at: big, withIntermediateDirectories: false)
+    for i in 0..<30_010 {
+      try Data().write(to: big.appendingPathComponent("item-\(i)", isDirectory: false))
+    }
+    let order = try DirectoryReader.read(big).entries
+    try check(order.count == 30_010, "Search budget fixture populated")
+    let pattern = "^(" + order.suffix(11).map(\.name).joined(separator: "|") + ")$"
+    let boundary = try FileSearch.search(in: big, query: pattern, showHidden: false, mode: .regex)
+    try check(boundary.truncated && boundary.entries.map(\.name) == [order[29_999].name], "Stop exactly at visit 30,000 inside one directory")
+    let limited = try FileSearch.search(in: big, query: "item-", showHidden: false)
+    try check(limited.truncated && limited.entries.count == 1_000, "Match budget stops a single large directory")
+    let parallel = try FileSearch.search(in: root, query: "no-such-entry", showHidden: true)
+    try check(parallel.truncated && parallel.entries.isEmpty, "Parallel scans share a single visit budget")
     print("PASS: \(count) standalone ExplorerCore assertions (not XCTest).")
   }
 }
