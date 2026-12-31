@@ -65,6 +65,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
   private(set) var entries: [FileEntry] = []
   private(set) var loading = false
   private var loadingReplacesContents = false
+  private var focusesFilesAfterLoading = false
   private var loadingPlaceholderGeneration: Int?
   private var loadingWithoutContents: Bool { loading && loadingReplacesContents }
   private(set) var lastError: String?
@@ -1112,7 +1113,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     let keepContents = !loadingWithoutContents && (target.isFileURL || viewingTrash) && snapshot.map { sameLocation($0.directory, target) } == true
     if !keepContents { cloudStates = [:]; cloudAwaiting = [:] }
     startedAt = Date(); loading = true; lastError = nil
-    loadingReplacesContents = !keepContents
+    loadingReplacesContents = !keepContents; focusesFilesAfterLoading = true
     if !keepContents { snapshot = nil; entries = [] }
     addressBar.homeDirectory = home
     addressBar.SetNavigationState(AddressNavigationState(location: target, title: target.isFileURL ? nil : locationLabel(target), tab: tabs[activeTab].id,
@@ -1307,11 +1308,23 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
     errorLabel.stringValue = lastError ?? (searchActive ? NL("“{0}” 的搜索结果 · {1} 个匹配项目", search.stringValue, entries.count) : "")
     errorLabel.toolTip = lastError
     updateStatus(); updatePane(); view.needsLayout = true
+    if !self.loading { focusFilesAfterLoading() }
     if !self.loading, let pendingRename, entries.contains(where: { $0.id == pendingRename }) {
       self.pendingRename = nil
       DispatchQueue.main.async { [weak self] in guard let self, self.selectedPaths == [pendingRename] else { return }; self.renameSelected() }
     }
     view.window?.title = "\(locationLabel(directory)) — Mac Explorer"
+  }
+  /// Loading hides the files, which drops the keyboard focus to the window. Hands it to the file view once
+  /// it is back, also from a control clicked to load them, but not from a text field or a control reached
+  /// with the keyboard.
+  private func focusFilesAfterLoading() {
+    let loaded = focusesFilesAfterLoading; focusesFilesAfterLoading = false
+    guard desktop == nil, let window = view.window, let document = fileScroll.documentView, !fileScroll.isHidden,
+          specialView.isHidden, androidContainer.isHidden, NativeSelection.canHandle(view) else { return }
+    let current = window.firstResponder
+    guard current !== document, current === window || current === window.contentView || (loaded && !ExplorerFocus.keyboardVisible) else { return }
+    window.makeFirstResponder(document)
   }
   private func updateStatus() {
     for (url, row) in sidebarRows { row.ejectEnabled = !busy && !ejectingVolumes.contains(url.path) }
@@ -2599,7 +2612,7 @@ final class BrowserController: NSViewController, NSMenuItemValidation, NSTableVi
       start = current + 1
     } else {
       guard let text = event.characters, text.count == 1, let character = text.first,
-            character.isLetter || character.isNumber else {
+            character.isLetter || character.isNumber || character == "." else {
         typedPrefix = ""
         return false
       }

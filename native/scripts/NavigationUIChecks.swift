@@ -10,6 +10,7 @@ import ExplorerCore
       var checks: [String] = []
       checks += try await NativeNavigationStateChecks.run(showsWindows: false, output: output)
       checks += try await NativeWorkflowChecks.run(output: output)
+      checks += try await NativeFileKeyboardChecks.run()
       checks += try await NativeSearchTagChecks.run()
       checks += try await NativeMemoryChecks.run()
       checks += try await NativeSidebarEjectChecks.run(output: output)

@@ -827,6 +827,12 @@ final class FileCollectionView: NSCollectionView, FilePaneDocument {
   var showFileContextMenu: ((NSEvent) -> Void)?
   weak var selectionManager: SelectionManager?
   func refreshExpandedNames() { for item in visibleItems() { item.view.needsLayout = true } }
+  /// AppKit ignores this along an axis whose scroller is missing, and the file pane draws its own scrollers.
+  override func scrollToItems(at indexPaths: Set<IndexPath>, scrollPosition: NSCollectionView.ScrollPosition) {
+    let frames = indexPaths.compactMap { collectionViewLayout?.layoutAttributesForItem(at: $0)?.frame }
+    guard let first = frames.first else { return }
+    scrollToVisible(frames.dropFirst().reduce(first) { $0.union($1) })
+  }
   override func menu(for event: NSEvent) -> NSMenu? {
     showFileContextMenu?(event)
     return nil
