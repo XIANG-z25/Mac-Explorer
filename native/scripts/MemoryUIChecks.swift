@@ -83,7 +83,8 @@ enum NativeMemoryChecks {
 
     guard mkfifo(index.path, 0o600) == 0 else { throw POSIXError(.EIO) }
     refresh()
-    let navigating = vcsTask(), navigationWriter = try await blockedWriter()
+    // A late folder event can add one more read first, so take the task that opened the pipe.
+    let navigationWriter = try await blockedWriter(), navigating = vcsTask()
     defer { close(navigationWriter) }
     browser.navigate(to: other)
     try check(navigating?.isCancelled == true, "Navigation cancels the old directory's active VCS read")
