@@ -10,6 +10,18 @@ enum AppleDoubleCompanion {
     guard fstatfs(directory, &filesystem) == 0 else { throw VerifiedTransfer.posix() }
     return withUnsafePointer(to: &filesystem.f_fstypename) { $0.withMemoryRebound(to: CChar.self, capacity: 16) { String(cString: $0) == "smbfs" } }
   }
+  /// Volumes without extended attributes of their own, such as exFAT, FAT and Mounty's NTFS,
+  /// where the system keeps them in ._ files that follow their item when it moves or goes.
+  static func systemKeepsSidecars(_ directory: Int32) -> Bool {
+    var list = attrlist()
+    list.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+    list.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_CAPABILITIES)
+    var reply = [UInt8](repeating: 0, count: 64)
+    guard fgetattrlist(directory, &list, &reply, reply.count, 0) == 0 else { return false }
+    let volume = reply.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: MemoryLayout<UInt32>.size, as: vol_capabilities_attr_t.self) }
+    let native = UInt32(VOL_CAP_INT_EXTENDED_ATTR)
+    return volume.valid.1 & native != 0 && volume.capabilities.1 & native == 0
+  }
   static func stamp(in directory: Int32, primary: String, knownUsesSidecars: Bool? = nil, reader: ((Int32, UnsafeMutableRawPointer, Int, off_t) -> Int)? = nil) throws -> TransferStamp? {
     if PerfConfig.o6UIAndTransferTightening, let knownUsesSidecars, !knownUsesSidecars, reader == nil {
       return nil

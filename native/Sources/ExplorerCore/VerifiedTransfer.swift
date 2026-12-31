@@ -112,6 +112,8 @@ final class TransferAnchor {
   let url: URL
   let fd: TransferFD
   let usesSidecars: Bool
+  /// Unlike an SMB server, the system itself moves and removes these ._ files with their item.
+  let systemKeepsSidecars: Bool
   let fsName: String
   /// Bulk attributes match fstat on these; other drivers may number or date items differently.
   var hasBulkAttributes: Bool { ["apfs", "hfs"].contains(fsName) }
@@ -125,6 +127,7 @@ final class TransferAnchor {
     fsName = name
     let sidecars = (name == "smbfs")
     usesSidecars = sidecars
+    systemKeepsSidecars = !sidecars && AppleDoubleCompanion.systemKeepsSidecars(fd.raw)
     original = PerfConfig.o6UIAndTransferTightening ? try fd.stamp(usesSidecars: sidecars) : try fd.stamp
   }
   func clones(to other: TransferAnchor) -> Bool { fsName == "apfs" && original.device == other.original.device }
@@ -235,6 +238,10 @@ private struct TransferNode {
 private struct TransferTree {
   let parent: TransferAnchor
   let name: String
+  /// Set for a source whose destination keeps ._ files of its own. Paired ones lying around in
+  /// the source are then left out, as cp and ditto do: the attributes of the item itself count.
+  var leavesOutSidecars = false
+  var pairsSidecars: Bool { parent.usesSidecars || parent.systemKeepsSidecars || leavesOutSidecars }
   var url: URL { parent.url.appendingPathComponent(name) }
 
   static func names(_ directory: Int32) throws -> [String] {
@@ -418,7 +425,7 @@ private struct TransferTree {
     var nodes: [TransferNode] = []
     let sidecars = parent.usesSidecars
     let useFast = PerfConfig.o6UIAndTransferTightening
-    let useBulk = PerfConfig.o7BatchTransferAndTrash && parent.hasBulkAttributes
+    let useBulk = PerfConfig.o7BatchTransferAndTrash && parent.hasBulkAttributes && !leavesOutSidecars
 
     if useBulk {
       try control?.check()
@@ -507,6 +514,12 @@ private struct TransferTree {
     }
 
     let rootDevice = try parent.entry(name).device
+    // Removing the source needs the sidecars that do not go away with their item. Where the
+    // system keeps them, those are only the ones of items that are named ._ themselves.
+    let tracksAll = pairsSidecars && !parent.systemKeepsSidecars
+    func companion(_ directory: Int32, _ name: String) throws -> TransferStamp? {
+      try AppleDoubleCompanion.stamp(in: directory, primary: name, knownUsesSidecars: tracksAll || parent.systemKeepsSidecars && name.hasPrefix("._"))
+    }
     func walk(_ directory: Int32, _ name: String, _ relative: String, _ depth: Int) throws {
       try control?.check()
       guard depth < 512 else { throw VerifiedTransfer.failure("文件夹层级过深，已停止操作。") }
@@ -520,7 +533,7 @@ private struct TransferTree {
         let opened = useFast ? try file.stamp(usesSidecars: sidecars) : try file.stamp
         guard before.device == opened.device, before.inode == opened.inode, before.type == opened.type else { throw VerifiedTransfer.failure("项目在传输期间发生变化，已停止操作。") }
         before = opened
-        nodes.append(TransferNode(relative: relative, stamp: before, link: link, companion: try AppleDoubleCompanion.stamp(in: directory, primary: name, knownUsesSidecars: useFast ? sidecars : nil)))
+        nodes.append(TransferNode(relative: relative, stamp: before, link: link, companion: try companion(directory, name)))
       } else {
         let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | (before.type == S_IFDIR ? O_DIRECTORY : 0)
         let file = try TransferFD(openat(directory, name, flags))
@@ -529,9 +542,9 @@ private struct TransferTree {
         let opened = useFast ? try file.stamp(usesSidecars: sidecars) : try file.stamp
         guard before.device == opened.device, before.inode == opened.inode, before.type == opened.type else { throw VerifiedTransfer.failure("项目在传输期间发生变化，已停止操作。") }
         before = opened
-        nodes.append(TransferNode(relative: relative, stamp: before, link: nil, companion: try AppleDoubleCompanion.stamp(in: directory, primary: name, knownUsesSidecars: useFast ? sidecars : nil)))
+        nodes.append(TransferNode(relative: relative, stamp: before, link: nil, companion: try companion(directory, name)))
         if before.type == S_IFDIR {
-          for child in try Self.names(file.raw) where try !AppleDoubleCompanion.isMetadata(child, in: file.raw, knownUsesSidecars: useFast ? sidecars : nil) { try walk(file.raw, child, relative.isEmpty ? child : relative + "/" + child, depth + 1) }
+          for child in try Self.names(file.raw) where try !AppleDoubleCompanion.isMetadata(child, in: file.raw, knownUsesSidecars: pairsSidecars) { try walk(file.raw, child, relative.isEmpty ? child : relative + "/" + child, depth + 1) }
         }
         let afterOpen = useFast ? try file.stamp(usesSidecars: sidecars) : try file.stamp
         guard before.unchanged(afterOpen) else { throw VerifiedTransfer.failure("项目在传输期间发生变化，已停止操作。") }
@@ -620,7 +633,7 @@ private struct TransferTree {
     for node in source.reversed() {
       try hooks.control?.check()
       guard let original = index[node.relative] else { throw VerifiedTransfer.failure("文件内容校验失败，来源已保留。") }
-      let birth = dates.writable(node)
+      let birth = dates.expected(node)
       func restoreIn(targetParent: Int32, targetName: String, sourceParent: Int32, sourceName: String) throws {
         // O7b: On local non-SMB filesystems where copyfile(CLONE|STAT) already preserved exact
         // nanosecond dates and kernel confirmed zero extended ACLs, skip redundant openat/fsetattrlist/acl_get_fd_np
@@ -892,7 +905,7 @@ private struct TransferTree {
               var occupant = stat()
               guard fstatat(directory, name, &occupant, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else { throw VerifiedTransfer.posix(ESTALE) }
             }
-            try AppleDoubleCompanion.remove(in: directory, primary: name, expected: node.companion)
+            try AppleDoubleCompanion.remove(in: directory, primary: name, expected: node.companion, knownUsesSidecars: pairsSidecars)
           }
           break
         } catch {
@@ -916,7 +929,12 @@ private struct TransferTree {
       if before.type == S_IFDIR {
         let file = try TransferFD(openat(directory, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC))
         guard try before.sameObject(file.stamp), fchmod(file.raw, before.mode | 0o700) == 0 else { throw VerifiedTransfer.posix(ESTALE) }
-        for child in try Self.names(file.raw) { try walk(file.raw, child) }
+        for child in try Self.names(file.raw) {
+          // A sidecar may already be gone together with its item.
+          var info = stat()
+          if child.hasPrefix("._"), fstatat(file.raw, child, &info, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT { continue }
+          try walk(file.raw, child)
+        }
       }
       let companion = try AppleDoubleCompanion.stamp(in: directory, primary: name)
       guard try before.sameObject(Self.stamp(directory, name)), unlinkat(directory, name, before.type == S_IFDIR ? AT_REMOVEDIR : 0) == 0 else { throw VerifiedTransfer.posix() }
@@ -940,10 +958,9 @@ private struct TransferCreationDates {
       stored[node.relative] = .some(table.creationTime(inode: node.stamp.inode, modified: node.stamp.modified.timespecValue, name: name).map(TransferMoment.init))
     }
   }
-  /// Nil when the source has no known creation date to compare with.
-  func expected(_ node: TransferNode) -> TransferMoment? { stored[node.relative] ?? node.stamp.birth }
-  /// Nil keeps the creation date the destination gave the new item.
-  func writable(_ node: TransferNode) -> TransferMoment? { writes ? expected(node) : nil }
+  /// Nil when the source has no known creation date, or when the destination cannot store
+  /// one: the new item then keeps the date the disk gave it, and there is none to compare.
+  func expected(_ node: TransferNode) -> TransferMoment? { writes ? stored[node.relative] ?? node.stamp.birth : nil }
 }
 
 enum VerifiedTransfer {
@@ -982,9 +999,18 @@ enum VerifiedTransfer {
       }
     }
   }
+  /// The precision, in nanoseconds, with which each filesystem stores creation and modification dates.
+  private static func dateUnits(_ filesystem: String) -> (birth: Int64, modified: Int64) {
+    switch filesystem {
+    case "msdos": return (2_000_000_000, 2_000_000_000)
+    case "exfat": return (1_000_000_000, 10_000_000)
+    case "hfs": return (1_000_000_000, 1_000_000_000)
+    case "smbfs", "ntfs", "macfuse", "osxfuse": return (100, 100)
+    default: return (1, 1)
+    }
+  }
   private static func datesMatch(_ source: [TransferNode], _ target: [TransferNode], filesystem: String, dates: TransferCreationDates) -> Bool {
-    let birthUnit: Int64 = filesystem == "msdos" ? 10_000_000 : ["smbfs", "ntfs"].contains(filesystem) ? 100 : 1
-    let modifiedUnit: Int64 = filesystem == "msdos" ? 2_000_000_000 : birthUnit == 100 ? 100 : 1
+    let (birthUnit, modifiedUnit) = dateUnits(filesystem)
     func equal(_ a: TransferMoment, _ b: TransferMoment, unit: Int64) -> Bool {
       if unit > 1_000_000_000 { return Int(floor(Double(a.seconds) / 2)) == Int(floor(Double(b.seconds) / 2)) }
       return a.seconds == b.seconds && Int64(a.nanos) / unit == Int64(b.nanos) / unit
@@ -1094,8 +1120,7 @@ enum VerifiedTransfer {
   }
 
   static func datesMatchSingle(_ source: TransferStamp, _ target: TransferStamp, filesystem: String) -> Bool {
-    let birthUnit: Int64 = filesystem == "msdos" ? 10_000_000 : ["smbfs", "ntfs"].contains(filesystem) ? 100 : 1
-    let modifiedUnit: Int64 = filesystem == "msdos" ? 2_000_000_000 : birthUnit == 100 ? 100 : 1
+    let (birthUnit, modifiedUnit) = dateUnits(filesystem)
     func equal(_ a: TransferMoment, _ b: TransferMoment, unit: Int64) -> Bool {
       if unit > 1_000_000_000 { return Int(floor(Double(a.seconds) / 2)) == Int(floor(Double(b.seconds) / 2)) }
       return a.seconds == b.seconds && Int64(a.nanos) / unit == Int64(b.nanos) / unit
@@ -1367,8 +1392,9 @@ enum VerifiedTransfer {
   static func perform(_ input: URL, to output: URL, move: Bool, hooks: TransferHooks = TransferHooks()) throws -> FileTransferItem {
     try hooks.control?.check()
     hooks.control?.setPhase(.preparing)
-    let source = TransferTree(parent: try TransferAnchor(input.deletingLastPathComponent()), name: input.lastPathComponent)
+    var source = TransferTree(parent: try TransferAnchor(input.deletingLastPathComponent()), name: input.lastPathComponent)
     let destination = TransferTree(parent: try TransferAnchor(output.deletingLastPathComponent()), name: output.lastPathComponent)
+    source.leavesOutSidecars = destination.parent.systemKeepsSidecars
     try destination.parent.requireAbsent(destination.name)
     if try AppleDoubleCompanion.usesSidecars(destination.parent.fd.raw) { try destination.parent.requireAbsent("._" + destination.name) }
     if move && !hooks.forceCopyMove {
@@ -1431,12 +1457,19 @@ enum VerifiedTransfer {
       // APFS as extra files. Copy the captured logical entries through descriptors.
       try FileTransferControl.measure(hooks.control, "copy.entries", phase: .copying) {
         let sourceUsesSidecars = try AppleDoubleCompanion.usesSidecars(source.parent.fd.raw)
+        // The system writes the sidecars of the copy itself; copying them as files too would
+        // collide with those, or leave strays on a volume that has no use for them.
+        var sidecars: ((String) -> Bool)?
+        if source.pairsSidecars {
+          let entries = Set(before.map(\.relative)), base = source.url.path + "/"
+          sidecars = { ($0 as NSString).lastPathComponent.hasPrefix("._") && $0.hasPrefix(base) && !entries.contains(String($0.dropFirst(base.count))) }
+        }
         if direct || hooks.descriptorCopy || sourceUsesSidecars || hooks.control?.serverSideCopy?.isCandidate(source: source.url, destination: payload.url) == true {
           if try payload.copyReserved(source, nodes: before, hooks: hooks, moving: move, owned: &owned) {
             warning = move ? NL("部分文件属性无法保留：{0}", output.path) : NL("已复制，但部分属性未保留：{0}", output.path)
           }
         } else if let copy = hooks.copy { try copy(source.url, payload.url) }
-        else if try NativeTransferCopy.copy(source.url, to: payload.url, total: before.filter { $0.stamp.type == S_IFREG }.reduce(0) { $0 + $1.stamp.size }, control: hooks.control, moving: move, recursive: !PerfConfig.o7BatchTransferAndTrash || before.first?.stamp.type == S_IFDIR) { warning = NL("部分文件属性无法保留：{0}", output.path) }
+        else if try NativeTransferCopy.copy(source.url, to: payload.url, total: before.filter { $0.stamp.type == S_IFREG }.reduce(0) { $0 + $1.stamp.size }, control: hooks.control, moving: move, recursive: !PerfConfig.o7BatchTransferAndTrash || before.first?.stamp.type == S_IFDIR, skipping: sidecars) { warning = NL("部分文件属性无法保留：{0}", output.path) }
       }
       try hooks.checkpoint?(.afterCopy, source.url, payload.url)
       let copied = try FileTransferControl.measure(hooks.control, "capture.target.copied", phase: .verifying) { try payload.capture(control: hooks.control) }

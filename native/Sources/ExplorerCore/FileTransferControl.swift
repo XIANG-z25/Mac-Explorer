@@ -150,6 +150,7 @@ enum NativeTransferCopy {
     var acceptedError: Int32?
     let destination: URL
     let moving: Bool
+    var skipping: ((String) -> Bool)?
     init(_ control: FileTransferControl?, _ source: URL, _ destination: URL, _ total: Int64, _ moving: Bool) { self.control = control; self.source = source; self.destination = destination; self.total = total; self.moving = moving }
   }
   private static let callback: copyfile_callback_t = { what, stage, state, source, _, context in
@@ -157,6 +158,7 @@ enum NativeTransferCopy {
     guard let context else { return COPYFILE_QUIT }
     let value = Unmanaged<State>.fromOpaque(context).takeUnretainedValue()
     if value.control?.isCancelled == true { return COPYFILE_QUIT }
+    if what == COPYFILE_RECURSE_FILE, stage == COPYFILE_START, let source, value.skipping?(String(cString: source)) == true { return COPYFILE_SKIP }
     var attribute: UnsafePointer<CChar>?
     if what == COPYFILE_COPY_XATTR {
       value.control?.setPhase(.properties)
@@ -219,8 +221,8 @@ enum NativeTransferCopy {
     }
     return COPYFILE_CONTINUE
   }
-  static func copy(_ source: URL, to destination: URL, total: Int64, control: FileTransferControl?, moving: Bool, recursive: Bool = true) throws -> Bool {
-    try run(source, to: destination, total: total, control: control, moving: moving, descriptors: nil, hooks: Hooks(), recursive: recursive)
+  static func copy(_ source: URL, to destination: URL, total: Int64, control: FileTransferControl?, moving: Bool, recursive: Bool = true, skipping: ((String) -> Bool)? = nil) throws -> Bool {
+    try run(source, to: destination, total: total, control: control, moving: moving, descriptors: nil, hooks: Hooks(), recursive: recursive, skipping: skipping)
   }
   /// The caller exclusively creates and holds the destination; fcopyfile cannot replace a path.
   static func copyDescriptors(_ source: Int32, to destination: Int32, sourceURL: URL, destinationURL: URL, total: Int64, control: FileTransferControl?, moving: Bool, link: Bool, hooks: Hooks = Hooks()) throws -> Bool {
@@ -251,7 +253,7 @@ enum NativeTransferCopy {
     defer { acl_free(text) }
     return String(cString: text)
   }
-  private static func run(_ source: URL, to destination: URL, total: Int64, control: FileTransferControl?, moving: Bool, descriptors: (Int32, Int32, Bool)?, hooks: Hooks, recursive: Bool) throws -> Bool {
+  private static func run(_ source: URL, to destination: URL, total: Int64, control: FileTransferControl?, moving: Bool, descriptors: (Int32, Int32, Bool)?, hooks: Hooks, recursive: Bool, skipping: ((String) -> Bool)? = nil) throws -> Bool {
     try control?.check()
     var serverSide = false
     if let (from, to, link) = descriptors, !link, total > 0, let control, let provider = control.serverSideCopy,
@@ -265,6 +267,7 @@ enum NativeTransferCopy {
     guard let state = copyfile_state_alloc() else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOMEM)) }
     defer { copyfile_state_free(state) }
     let value = State(control, source, destination, total, moving)
+    value.skipping = skipping
     let context = Unmanaged.passUnretained(value).toOpaque()
     let pointer = unsafeBitCast(callback, to: UnsafeRawPointer.self)
     guard copyfile_state_set(state, UInt32(COPYFILE_STATE_STATUS_CB), pointer) == 0,
