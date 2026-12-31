@@ -1,12 +1,18 @@
 # Mac Explorer Daily 1.17.1
 
-本版引入上游 1.16.0 的性能改进，加快读取文件夹、复制与移动、搜索，显示内容和操作结果保持不变。
+本版引入上游 1.16.0 的性能改进，加快读取文件夹、复制与移动、搜索，并修复向外接硬盘复制文件夹失败的问题。
 
 ## 更快的文件操作
 
 - 打开文件很多的文件夹更快，外接硬盘最明显：2000 个文件的 exFAT 文件夹从 0.5 秒以上降到 0.1 秒内，NTFS 硬盘约为原来的三分之一。（[@qixiaoyu27](https://github.com/qixiaoyu27)，[b51db4f](https://github.com/qixiaoyu27/Mac-Explorer/commit/b51db4f912748413718ccdd0424914c61b12906a)、[8f8a810](https://github.com/qixiaoyu27/Mac-Explorer/commit/8f8a810103744ee0437d6cda63736f4d20fc0aee)；[@XIANG-z25](https://github.com/XIANG-z25)）
 - 一次复制或移动大量小文件更快：在 Mac 内置磁盘上复制 1000 个文件从约 1.1 秒降到 0.2 秒，移动从约 0.5 秒降到 0.1 秒，复制 2 万个文件的文件夹从约 8.5 秒降到 3.3 秒。（[@qixiaoyu27](https://github.com/qixiaoyu27)，[b51db4f](https://github.com/qixiaoyu27/Mac-Explorer/commit/b51db4f912748413718ccdd0424914c61b12906a)、[8f8a810](https://github.com/qixiaoyu27/Mac-Explorer/commit/8f8a810103744ee0437d6cda63736f4d20fc0aee)）
 - 在 2 万个文件中搜索文件名从约 0.4 秒降到 0.1 秒内，结果和顺序不变。（[@XIANG-z25](https://github.com/XIANG-z25)）
+
+## 外接硬盘
+
+- 修复文件夹无法复制或移动到 exFAT、FAT32 和 NTFS 硬盘，以及无法在这些硬盘内复制的问题，不再提示“文件内容校验失败”。（[@XIANG-z25](https://github.com/XIANG-z25)）
+- 复制到 HFS+、exFAT、FAT32 和 NTFS 硬盘时，不再因日期误报“无法保留全部文件属性”。（[@XIANG-z25](https://github.com/XIANG-z25)）
+- 从这些硬盘复制文件夹到 Mac 时，不再留下多余的 `._` 隐藏文件，移动后源文件夹会完整移除；以前留下的这类文件也不影响再次复制到外接硬盘。（[@XIANG-z25](https://github.com/XIANG-z25)）
 
 ## 其他改进
 
